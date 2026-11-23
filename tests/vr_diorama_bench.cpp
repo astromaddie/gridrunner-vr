@@ -342,7 +342,8 @@ int main(int argc, char **argv) {
                 auto g = makeGame();
                 for (int tick = 1; tick <= 3600; ++tick) {
                     g->step(input(tick));
-                    if (tick % 20 == 0 && tick >= 700 && g->phase() == GamePhase::Playing) {
+                    if (tick % 20 == 0 && tick >= 700 && g->phase() == GamePhase::Playing &&
+                        g->player().transitionTicks == 0) {
                         g->renderNative(false, false);
                         const auto [effects, forward] = lifted(g->worldCanvas());
                         if (effects * 8 + forward > best) {

@@ -192,12 +192,28 @@ carry the disparity.
 | Diorama on the Frame, in play | 2026-11-23 `vr-host` | Steam launch, forced render off-head, `--play`, both eyes dumped at 2160x2160 at pitch 0 and 45: grid, ship, shots, glyph trails and HUD on the deck in both eyes, `glGetError` 0 | Not yet |
 | Per-eye GPU time, Adreno 750 | 2026-11-23 `vr-host` | Timestamp queries read four frames late, in play: 2.7 to 2.9 ms per eye in the first 10 s window (36 fps, clock not sampled); 6.9 to 7.5 ms per eye in later windows with the GPU at its lowest clock, 231 MHz, because standby holds the loop at 8 fps. Scaled to 903 MHz that's about 1.8 ms, but a top-clock number needs a worn run | Not yet |
 
+| Whole world on the deck | 2026-11-23 `vr-depth-world` | `world-*` dumps at a busy stage 8 moment, pitch 0 and 45, yaw +30, 20 cm head shift | Not yet |
+| World view never touches the game | 2026-11-23 | `vr_world_isolation`: 4000 ticks per edition, world view drawn every tick, state hashes identical to a plain run | |
+| Pointing across the world | 2026-11-23 | `playfieldPoint` on 480x640 at pitch 0/30/45/60: worst 0.00007 logical px. Craft held at five pointed targets: within 0.6 px of each | |
+| Tunnel through the deck | 2026-11-23 | Mapping at ratio 1: 0.45 mm step, 0.462 m per ratio behind vs 0.474 in front. Planes followed over 300 native ticks: 9 crossings, largest step 9.9 mm against 32 mm elsewhere near the deck. `cross-*` dumps 2 ticks apart | |
+| Disparity in front | 2026-11-23 | Top effect layer (1.38 m): 50.09 px, expected 50.09, +4.01 px crossed against the deck. Glyph at ratio 0.6 (1.13 m): 61.09 px, expected 61.08, +15.01 px crossed | |
+| Pointer | 2026-11-23 | `pointer-menu`, `pointer-pause`, `pointer-behind-effect`: dot under a 12 cm lifted block at 0.50 of its open brightness, beam 6 cm short of the deck at 0.25 | Not yet |
+| GPU per eye, whole world | 2026-11-23 | llvmpipe, relative only, busy stage 8 moment: 55,676 beams, 99-112 ms per eye at pitch 0 and 45, against 88-90 ms for the old panning view's 15,521 beams in the same bench (about 1.2x) | |
+
 Run the bench: `grpp_vr_bench <assets> <output dir>` from a `-DGRPP_VR=ON -DBUILD_TESTING=ON`
-build (needs zlib for the PNG writer). It plays stage 8, writes `*-left.png`, `*-right.png`
-and half-size `*-sbs.png` images, and exits non-zero if the disparity or `playfieldPoint`
+build (needs zlib for the PNG writer). It plays stage 8 to its busiest mid-wave moment,
+writes `*-left.png`, `*-right.png` and half-size `*-sbs.png` images, and exits non-zero if
+the tunnel continuity, disparity, `playfieldPoint`, pointer-to-craft or pointer occlusion
 checks fail.
 
 ## Open
+
+- The whole-world grid is about 3.6x the beams of the panning view (56k on a busy recipe), though llvmpipe puts the per-eye cost at only about 1.2x.
+  The Frame ran the panning view at 1.4-1.8 ms per eye at full clock in the wear run; read
+  `gpu_eye` from a worn run of this build before deciding on the instanced 3D grid below.
+- `SourceVisuals::glyphTrail` reads one byte past a glyph row in some effects (AddressSanitizer,
+  `visuals.cpp` row loop, `text[column]` with `column >= text.size()`). It's in the source
+  path, not the VR one, and predates this work.
 
 - Enhanced title artwork textures, and the faint grid-dot aggregation the flat beam path
   does, aren't in the diorama yet.
