@@ -115,6 +115,8 @@ eyes, while their positions carry the disparity.
 | Disparity | 2026-11-23 | Rendered dot on the deck: 46.08 px measured, 46.08 expected; far grid depth (6.45 m): 10.71 px, 10.72 expected | |
 | `playfieldPoint` | 2026-11-23 | Rays through nine deck points at pitch 0/30/45/60: worst error 0.00004 logical px | |
 | Per-eye GPU time | 2026-11-23 | Timer queries, llvmpipe: about 51 ms per eye at 2160x2160 with 12,348 beams (relative only) | |
+| Diorama on the Frame, in play | 2026-11-23 `vr-host` | Steam launch, forced render off-head, `--play`, both eyes dumped at 2160x2160 at pitch 0 and 45: grid, ship, shots, glyph trails and HUD on the deck in both eyes, `glGetError` 0 | Not yet |
+| Per-eye GPU time, Adreno 750 | 2026-11-23 `vr-host` | Timestamp queries read four frames late, in play: 2.7 to 2.9 ms per eye in the first 10 s window (36 fps, clock not sampled); 6.9 to 7.5 ms per eye in later windows with the GPU at its lowest clock, 231 MHz, because standby holds the loop at 8 fps. Scaled to 903 MHz that's about 1.8 ms, but a top-clock number needs a worn run | Not yet |
 
 Run the bench: `grpp_vr_bench <assets> <output dir>` from a `-DGRPP_VR=ON -DBUILD_TESTING=ON`
 build (needs zlib for the PNG writer). It plays stage 8, writes `*-left.png`, `*-right.png`
@@ -125,6 +127,7 @@ checks fail.
 
 - Enhanced title artwork textures, and the faint grid-dot aggregation the flat beam path
   does, aren't in the diorama yet.
-- Grid cost: compact 3 makes about 12,000 beam instances on a busy recipe. Measure on
-  the Adreno 750 before deciding whether to move the grid to an instanced 3D version of
-  the GPU grid shader.
+- Grid cost: compact 3 makes about 12,000 beam instances on a busy recipe. On the
+  Adreno 750 a whole eye measured 2.7 to 2.9 ms off-head (clock unknown) and 7 ms at the
+  lowest clock; read `gpu_eye` from a worn run at 120 Hz before deciding whether to move
+  the grid to an instanced 3D version of the GPU grid shader.

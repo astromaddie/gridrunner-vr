@@ -69,7 +69,178 @@ follows where the controller points on the playfield, like touch Control 1.
 `include/grpp/vr_view.hpp` is the seam between the VR host and the renderer. The diorama
 renderer, its key map and evidence are in `VR_ARCHITECTURE.md`.
 
+## Building for the Frame
+
+The Frame build is a Linux ARM64 cross build with host Clang and LLD against
+the Steam Runtime 3 (sniper) ARM64 SDK sysroot, the same setup as Star Fox
+Enhanced. `tools/steam_frame/build.sh` does all of it: it downloads the sysroot,
+the OpenXR SDK 1.1.63 and SDL 3.2.24 (each pinned by SHA-256, cached in the work
+dir), builds a static OpenXR loader, builds the flat game (`grpp_enhanced`) and
+the VR game (`grpp_enhanced_vr`, `-DGRPP_VR=ON`), checks the ELFs and puts the
+package together. `GRPP_VR` is off by default and nothing else changes with it
+off.
+
+On Windows, use WSL2 with Ubuntu 24.04:
+
+```sh
+sudo apt install clang lld cmake ninja-build python3 curl rsync binutils-aarch64-linux-gnu
+git clone <this repo> ~/gridrunner && cd ~/gridrunner
+tools/steam_frame/build.sh ~/build/gridrunner-frame
+```
+
+Keep the clone and the work dir inside the WSL filesystem (or on a fast drive);
+the sysroot is about 3 GB unpacked. On x86_64 Linux it's the same commands. On
+a Mac, run them in an x86_64 or arm64 Ubuntu container. The Frame itself can't
+be the build host for this route without its own toolchain.
+
+What you get in the work dir:
+
+- `flat/grpp_enhanced`, the flat game for ARM64 Linux;
+- `package/GridrunnerVR/`: `grpp_enhanced_vr`, `libSDL3.so.0` (found through a
+  `$ORIGIN` runpath), the game's `assets/`, `LAUNCH-STEAM-FRAME.sh`, notices and
+  `BUILD-METADATA.json` (source revision and the SHA-256 of every file);
+- `ELF-CHECK.json` from `tools/steam_frame/validate_elf.py`: AArch64, interpreter
+  `/lib/ld-linux-aarch64.so.1`, nothing newer than GLIBC 2.31 / GLIBCXX 3.4.28
+  (the sniper floor, under Steam Linux Runtime 4's 2.41 / 3.4.33 and the host's
+  2.39), and every NEEDED library either base runtime or in the package.
+
+The sniper sysroot's GCC 10 libstdc++ has no `std::bit_cast`; the game doesn't
+use it today. The OpenXR loader is linked in statically.
+
+## Installing and running
+
+`tools/steam_frame/frame.sh` does the Frame side over SSH (from WSL here) and
+follows the shared booking: claim, check nothing else is running, release.
+
+```sh
+tools/steam_frame/frame.sh install ~/build/gridrunner-frame/package/GridrunnerVR
+tools/steam_frame/frame.sh run 40          # Steam launch, 40 s, pulls run.log
+tools/steam_frame/frame.sh run 40 240      # forced render off-head, both eyes dumped at frame 240
+FRAME_DIAG_EXTRA="GRPP_VR_ARGS=--play GRPP_VR_DECK_PITCH=45" tools/steam_frame/frame.sh run 40 300
+```
+
+`install` copies the package to `~/devkit-game/GridrunnerVR/`, registers it as a
+devkit title (`SteamLinuxRuntime_4-arm64`, `steam_play=0`, `LAUNCH-STEAM-FRAME.sh`),
+sets SteamVR's per-app rate for its app id to 120 Hz with `vrcmd`, reads it back
+and hash-checks the installed copy. The rate is only ever set before launch; the
+game never asks for a change. `run` launches through `steam.pipe`, because only a
+Steam launch gets controllers, focus and the per-app rate.
+
+The launcher keeps everything that has to survive under `$XDG_DATA_HOME`
+(`~/.local/share` when unset): saves and options in
+`Llamasoft/GridrunnerPlusPlus-Enhanced/` (SDL's pref path), logs in
+`Llamasoft/GridrunnerVR-logs/run.log`. Eye dumps are armed with a one-shot
+`diag.env` in the logs folder, which the launcher reads and deletes. A forced
+render also keeps the game running off-head, and `GRPP_VR_ARGS` in that file
+(say `--play`) goes on the command line, so a dump can come from play.
+
+## VR host
+
+`src/xr/` behind `GRPP_VR`:
+
+- `xr_host.cpp`: instance and session with `XR_KHR_opengl_enable` and only two
+  optional extensions, each checked first (`XR_VALVE_frame_controller_interaction`,
+  `XR_FB_display_refresh_rate`, the latter only to log the offered and current
+  rate). GL binding is Xlib/GLX on SDL's x11 driver (gamescope's Xwayland), with
+  the FBConfig taken from the drawable, since Zink's context query can return -1.
+  Swapchain formats and blend modes are enumerated and logged; it takes
+  `GL_SRGB8_ALPHA8` with framebuffer sRGB off, because the game's colours are
+  already gamma-encoded, so they're encoded once. Eyes are sized from an absolute
+  2160 (`GRPP_VR_EYE`), clamped to the runtime's max, with a 24-bit depth
+  renderbuffer each. One projection layer every frame the runtime wants pixels.
+- Frame loop: `xrWaitFrame` paces the main loop; the window is never swapped. The
+  game keeps its own `FixedCadence` on its own clock and is never stepped per
+  eye. The renderer gets `prepareFrame` once per XR frame with the predicted
+  display time, then `renderEye` per eye. Each finished eye is flushed, there's
+  one `glFinish` before both images are released (the Zink hand-over recipe),
+  and GPU time comes from timestamp queries read a few frames late.
+- Focus: the simulation runs only while the session is `FOCUSED`. Standby
+  (`SYNCHRONIZED`, `shouldRender` false) and focus loss freeze it, drop held
+  input and stop sound, and the loop keeps polling and ending frames.
+- `[vr-perf]` every 10 s (sfvr's formatter, vendored in `third_party/sfvr`):
+  fps, missed refreshes counted from `predictedDisplayTime` steps, the wait in
+  `xrWaitFrame`, the app's own time between frames, eye render, the final wait,
+  thread CPU, per-eye CPU, GPU, the display period and the eye size.
+- The eye renderer is the diorama (`src/vr/diorama_renderer.cpp`, see
+  `VR_ARCHITECTURE.md`). Each XR frame the host hands it the game's canvas
+  (`source(canvas, original, decorativeOffset)`) after `s.draw()` and before
+  `prepareFrame`, reloads its sprite pages when the edition or stage pages change,
+  and passes `SDL_GL_GetProcAddress` as its loader. The play space is LOCAL with
+  the starting head put at `deck_height` (1.2 m by default), so the deck meets
+  you at eye level seated or standing; a View hold re-anchors it the same way.
+- `GRPP_VR_PROBE=1` swaps in the two-eye probe (`probe_renderer.cpp`): left eye
+  dark red with a white square top left, right eye dark blue with a yellow square
+  top right, and a grey panel where the deck would be. It's for bring-up checks
+  when the picture itself is in doubt.
+
+The VR build asks SDL for a desktop GL 4.3 core context (Zink gives 4.6), since
+SteamVR's GL binding needs 4.3 or newer. Mesa takes GLSL ES 3.00 on desktop core
+contexts through `ARB_ES3_compatibility`, so the game's renderer and its shaders
+are used as they are; the renderer's context check accepts GL 4 in this build.
+
+### Controls
+
+Controllers come in through OpenXR actions and go into the game's own pad path:
+button edges call the same handler SDL pad presses do, and held buttons and the
+stick are OR-merged into the game's pad reads. No keys are injected. The SDL
+gamepad still works alongside.
+
+| Frame control | Game |
+| --- | --- |
+| Right controller aim | Absolute ship target on the playfield (like touch Control 1), menu pointer |
+| R trigger | Like the left mouse button on the pointed spot: menu select, secondary fire in Arse on Fire |
+| A | Confirm, bomb |
+| B | Secondary fire in Arse on Fire, back in menus |
+| X | Alternate craft |
+| R Menu | Start / pause |
+| L View, short press | Back (pauses a live run, like Escape) |
+| L View, hold 1 s | Recentre (buzz) |
+| Left stick, D-pad | Move, menu navigation |
+
+Index and Touch get fallback bindings with the same actions (Menu on the right
+stick click on Index). Every suggested profile's result, the active profile and
+each action's bound sources are logged.
+
+### Frame evidence (2026-11-23, SteamVR OpenXR 2.19.4, Mesa 27.0.0-devel)
+
+Steam launches of the probe build, headset on the couch:
+
+- Binding: `GL 4.3 (Core Profile) ... zink Vulkan 1.4 (Turnip Adreno 750)`, Xlib/GLX
+  with FBConfig 153 from the drawable (the context query agreed this time), and
+  the runtime accepts GL 4.3 to 4.6. The probe's `#version 300 es` program and the
+  game's own renderer shaders compile and link on it.
+- Swapchain formats offered: `0x8c41 0x8c43 0x81a5 0x81a6 0x8cac`; we use
+  `0x8c43` (`GL_SRGB8_ALPHA8`). Blend modes 1 and 3; we use 1 (opaque).
+- Refresh: the per-app key `steam.app.2575777534.preferredRefreshRate` reads back
+  120, the compositor logs "Preferred refresh rate ... is 120.00Hz", and the FB
+  extension offers 120 with 120 current. Eyes 2160² (recommended 1728²).
+- Bindings: the Frame profile (16 bindings, D-pad included), Index and Touch all
+  return `XR_SUCCESS`, and the action set attaches.
+- Standby (state 3, `shouldRender` false) freezes the game, as it should: 0 host
+  updates over the run.
+- Two-eye gate, from a forced render (`GRPP_VR_FORCE_RENDER=1` in the one-shot
+  `diag.env`, fixed straight-ahead pose, dump at frame 240): the left eye is dark
+  red with the white marker top left, the right eye dark blue with the yellow
+  marker top right, and the grey panel sits at column 1260 in the left eye and 898
+  in the right (2160 wide), with the green pointer dot on it. `glGetError` is 0
+  after each eye.
+
+Diorama runs (same day, merged build, `--play`, forced render, dumps at frame
+300): both eyes show the game in play on the deck at pitch 0 and at 45, and
+`gpu_eye` (timestamp queries, read four frames late) gives 2.7 to 2.9 ms per eye
+in the first window and about 7 ms per eye later, when standby's 8 fps lets the
+GPU drop to 231 MHz. Details in `VR_ARCHITECTURE.md`.
+
+Not shown yet, because they need the headset on a head (`FOCUSED`): the loop
+holding 120 Hz in `[vr-perf]` (standby throttles `xrWaitFrame` to 10 to 36 fps,
+so those numbers say nothing about cost; GPU time was about 1 ms a frame for the
+probe), the active interaction profile and the bound sources for each action
+(logged on the first focused frame), and physical presses reaching the game.
+
 ## Open
 
-- ARM64 cross build, OpenXR host, first two-eye probe on the Frame.
+- A worn run of the diorama build: `[vr-perf]` at 120 Hz with missed near 0 and
+  `gpu_eye` at the top GPU clock, the
+  `active profile` and `bound` lines, and each control in the table above doing
+  its job in the menus and in play.
 - Beam renderer cost at about 2160² per eye, times two, on the Adreno 750.

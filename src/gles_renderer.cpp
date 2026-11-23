@@ -147,8 +147,17 @@ GlesRenderer::GlesRenderer(SDL_Window *window, const Assets &assets) : window_(w
             reinterpret_cast<PFNGLDELETESYNCPROC>(SDL_GL_GetProcAddress("glDeleteSync"));
     syncAvailable_ = glad_glFenceSync && glad_glClientWaitSync && glad_glDeleteSync;
     driver_ = reinterpret_cast<const char *>(glGetString(GL_VERSION));
+#ifdef GRPP_VR
+    // The VR build runs on desktop GL 4.3+ (the OpenXR GL binding), which takes
+    // the same #version 300 es shaders.
+    GLint major = 0;
+    glGetIntegerv(GL_MAJOR_VERSION, &major);
+    if (driver_.find("OpenGL ES 3.") == std::string::npos && major < 4)
+        throw std::runtime_error("A GLES 3.x or GL 4.3+ context is required; got " + driver_);
+#else
     if (driver_.find("OpenGL ES 3.") == std::string::npos)
         throw std::runtime_error("A GLES 3.x context is required; got " + driver_);
+#endif
     SDL_GL_SetSwapInterval(1);
     plainProgram_ = spriteProgram(fragmentSource);
     std::string encoded(fragmentSource);
