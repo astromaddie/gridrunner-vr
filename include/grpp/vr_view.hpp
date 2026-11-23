@@ -22,15 +22,25 @@ struct Ray {
     float direction[3]; // unit length, stage space
 };
 
+// The menu pointer: the right hand's aim pose at the frame's predicted display
+// time (the pose playfieldPoint is asked about), and whether to draw it.
+struct PointerState {
+    bool visible = false;
+    Ray aim{};
+};
+
 class EyeRenderer {
   public:
     virtual ~EyeRenderer() = default;
+    // Once per XR frame, before prepareFrame. Renderers without a pointer ignore it.
+    virtual void pointer(const PointerState &) {}
     // Once per XR frame, before either eye. Builds everything both eyes share
     // from the game's current presentation state. Never advances the game.
     virtual void prepareFrame(double predictedDisplaySeconds) = 0;
     virtual void renderEye(int eye, const EyeView &view) = 0;
-    // Where a controller ray meets the playfield, in the game's logical
-    // viewport coordinates (0..width, 0..height of the current edition).
+    // Where a controller ray meets the playfield, in the deck's logical
+    // coordinates (the diorama's deck is the whole world: 480x640, 800x800 in
+    // Arse on Fire; the host maps that back to the game's coordinates).
     // Returns false when the ray misses or points away.
     virtual bool playfieldPoint(const Ray &ray, float &x, float &y) const = 0;
 };

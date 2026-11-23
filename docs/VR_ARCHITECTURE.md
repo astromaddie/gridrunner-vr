@@ -7,7 +7,7 @@ don't change. Platform and route notes are in `STEAM_FRAME.md`.
 ## Probe facts
 
 - The game draws everything as `Canvas` `Draw` records in a 240x320 logical viewport
-  (400x400 in Arse on Fire). Projection happens in game code, but it's a real 1/z
+  (400x400 in Arse on Fire) panning over a world twice that size. Projection happens in game code, but it's a real 1/z
   perspective, so each draw's depth can be recovered without a flat screen.
 - `Draw::depth` carries that depth for the diorama: the draw's distance as a ratio of the
   playfield's distance in its own projection. 0 means on the playfield. Only the VR
@@ -29,27 +29,88 @@ don't change. Platform and route notes are in `STEAM_FRAME.md`.
 
 ## The diorama
 
-The playfield is a world-locked screen. A design eye sits `deck_distance` in front of its
-centre, along its normal. Every layer behind it is built along rays from that design eye:
-a draw at logical (x, y) with depth ratio r lands at
+The deck is a world-locked screen the size of the whole world: 480x640 in Standard, 800x800
+in Arse on Fire. A design eye sits `deck_distance` in front of its centre, along its normal.
+Every layer is built along rays from that design eye: a draw at deck point (x, y) with depth
+ratio r lands at
 
-`design_eye + (deck_point(x, y) - design_eye) * k`, with
-`k = (1 + deck_depth_scale * (r - 1)) + gap / deck_distance`
+`design_eye + (deck_point(x, y) - design_eye) * distance(r) / deck_distance`
 
-where `gap` is 5 cm for grid and stars and 0 for glyphs. So from the design eye the
-picture is exactly the flat game, and each eye sees real 3D positions. `deck_depth_scale`
-1 is true perspective (the far grid at 12x the deck distance); the default 0.3 puts it
-about 5 m behind the deck. Ratios under 1 are clamped to the deck, so nothing comes in
-front of the playfield and the HUD never sits behind what it overlaps.
+So from the design eye the picture is exactly the flat game, and each eye sees real 3D
+positions.
 
-Every layer is clipped to the four planes through the design eye and the playfield
-edges, the 3D version of the flat scissor. From the design eye nothing shows outside the
-playfield; move your head and you see the layers stacked behind it like a box.
+- Behind (r > 1): `distance = deck_distance * (1 + deck_depth_scale * (r - 1)) + gap`.
+  `deck_depth_scale` 1 is true perspective (the far grid at 12x the deck distance); the
+  default 0.3 puts it about 5 m behind the deck. The 5 cm gap keeps the grid off the deck;
+  with the tunnel on it closes over the last half plane (smoothstep), so planes come through
+  the deck without a jump or a kink.
+- In front (0 < r < 1), with `deck_tunnel_forward` above 0: `forwardDistance(r)`. A plane
+  crosses the deck at the speed it had behind it (deck_distance * deck_depth_scale per unit
+  of r), then speeds up along a quadratic to reach the end of the run at r = 0.25 (game
+  depth 128), `deck_tunnel_forward` of the way from the deck to `deck_near_fade`. Its
+  brightness fades out over the last 30 cm before that, so nothing reaches the face. The
+  lattice keeps the game's own 1/z spread, so planes open out around you as they pass.
+- Effect layers: `deck_effect_lift` / 3, 2/3 and 1 in front of the deck, along its normal.
+- HUD: `max(3 cm, deck_effect_lift + 2 cm)` in front of the deck, so it's always nearer
+  than the effects under it.
+
+Whole-world view: in play the game draws the world itself (`Game::worldCanvas`), from copies
+of the player and both random generators, with a camera fixed at the centred pan. World
+draws land at their world positions and the source's projection centres (glyphs arriving
+from depth, spawner stars, the grid's vanishing point) sit at the world's centre, where a
+centred pan puts them. The few draws the source makes in screen space are placed from the
+real camera: the craft and its followers at camera + x, its death and warp-in translated by
+the camera, announcements centred. The HUD goes to the world's edges by anchor. The grid
+recipe is evaluated over the whole world from the centred camera, so its parallax no longer
+follows the craft. Nothing here reads or writes game state; `vr_world_isolation` checks it.
+
+Panels: menus, the frontend, game over and Original's raster are a centred panel at 75% of
+the deck height (x1.5 in Standard, x1.875 in Arse on Fire), with their own grid and stars
+clipped to the panel and coming forward out of it. The pause menu is screen text on the HUD
+plane over the frozen world, and the pointer hits that plane while paused.
+
+Clipping: layers behind the deck are clipped to the four planes through the design eye and
+the edges of what the canvas covers (the world, or a panel), the 3D version of the flat
+scissor, and so are draws on the deck. Effects and the HUD aren't clipped. Content in front
+of the deck isn't clipped to that box either: the box is a window onto what's behind the
+deck, and in front of it you're in the room with the tunnel. Clipping it would cut lines off
+at an invisible edge in mid-air as soon as you move your head. The near fade is what bounds
+it. Forward lines are kept out of the HUD's rectangles as each eye sees them (per fragment,
+from the real eye position onto the HUD plane), so the HUD is never behind a line that
+crosses it.
+
+Draw order is layer order, far to near (no depth buffer): clear colour, behind, deck,
+effect 1, 2, 3, HUD, in front. Sprites cover what came before them; beams add light.
 
 Pitch (`deck_pitch`): the deck tilts its top away about a point that slides down the
 seated gaze. At pitch p the view to the deck centre drops by p/2, so 45 degrees is looked
 at 22.5 degrees down and a 90 degree table at 45. The design eye stays on the deck
 normal, so the background layers fall away beneath the tilted deck.
+
+Size: the default deck is 1.2 m wide at 1.5 m (1.6 m tall in Standard): 43.6 degrees wide
+(+-21.8) and 56.1 tall (+-28.1). The whole world sits inside the Frame's view at once; the
+centre third needs no head movement at all, and the top and bottom rows are a 28 degree
+glance, about where eye-only looking stops being comfortable, so a small nod covers them.
+A logical pixel is 2.5 mm (0.1 degree), so the ship is about 1.5 degrees across. Arse on
+Fire's square world is 1.2 x 1.2 m, +-21.8 degrees both ways. Going wider than this puts
+the HUD corners past a comfortable glance; going smaller makes the craft hard to read.
+
+## Pointer
+
+A thin beam from the right hand's aim pose (the pose the host already uses for
+`playfieldPoint`, synced at the frame's predicted display time) and a 7 mm dot laid flat on
+the surface it hits, 1 cm toward you, with the beam ending 2 cm short. The host passes it
+each frame through `EyeRenderer::pointer(PointerState)` before `prepareFrame`.
+
+Everything is drawn into the eye pictures (no quad layers), so the in-eye rule applies: the
+pointer is depth-tested against the eye picture and covered parts show faintly (beam 1/4,
+dot 1/2). Lifted sprites (effects, HUD) write the eye's depth while they're drawn, far to
+near, with empty texels discarded; beams don't, since they're light rather than surfaces.
+The pointer is drawn after the phosphor resolve and samples that depth.
+
+It shows in menus, pause and the other frontend screens. In live play it's hidden: the craft
+already sits where you point, fire is automatic so the trigger isn't used, and a beam across
+the playfield would cover the action you're aiming at.
 
 ## Key map
 
@@ -60,41 +121,52 @@ overrides. `DioramaPlacement::applyEnvironment` reads them; `repair` clamps them
 | --- | --- | --- | --- | --- |
 | `deck_distance` | `GRPP_VR_DECK_DISTANCE` | 1.5 m | 0.5-5 | Seated head to playfield centre |
 | `deck_height` | `GRPP_VR_DECK_HEIGHT` | 1.2 m | 0.3-2.5 | Stage height of the seated design eye |
-| `deck_width` | `GRPP_VR_DECK_WIDTH` | 0.9 m | 0.2-4 | Playfield width; height follows the edition (1.2 m at 3:4) |
+| `deck_width` | `GRPP_VR_DECK_WIDTH` | 1.2 m | 0.2-4 | World width; height follows the edition (1.6 m at 3:4) |
 | `deck_depth_scale` | `GRPP_VR_DECK_DEPTH_SCALE` | 0.3 | 0.02-2 | How far back the layers go; 1 is true perspective |
 | `deck_pitch` | `GRPP_VR_DECK_PITCH` | 0 deg | 0-80 | 0 upright; tilts the top away like a table |
+| `deck_tunnel_forward` | `GRPP_VR_DECK_TUNNEL_FORWARD` | 1 | 0-1 | How far the tunnel comes toward you: 0 stops it at the deck, 1 runs it to the near fade |
+| `deck_effect_lift` | `GRPP_VR_DECK_EFFECT_LIFT` | 0.12 m | 0-0.3 | How far the top effect layer rises off the deck (the others at 1/3 and 2/3) |
+| `deck_near_fade` | `GRPP_VR_DECK_NEAR_FADE` | 0.5 m | 0.3-1.5 | Nothing in front of the deck is left by this distance from the eye |
 
-HUD lift (3 cm in front of the deck) and the background gap (5 cm) are constants in
-`DioramaPlacement`, not keys yet.
+The HUD lift (at least 3 cm, and always 2 cm in front of the top effect layer) and the
+background gap (5 cm) are constants in `DioramaPlacement`, not keys.
 
 ## Draw inventory
 
 | Draw kind | Flat rule | VR rule |
 | --- | --- | --- |
-| Grid planes (`decorative` beams and ramps, sheet -3) | Screen-space beams, GPU atlas (mode 12) | Regenerated with CPU ramps (compact 3, same look as the GPU grid), each plane at its own depth behind the deck |
+| Grid planes (`decorative` beams and ramps, sheet -3) | Screen-space beams, GPU atlas (mode 12) | Regenerated with CPU ramps (compact 3), over the whole world from the centred camera; each plane at its own depth behind the deck, then on through it to game depth 128 (`nearestDepth`), drawn a canvas beyond each edge (`forwardMargin`) once in front |
 | GPU grid marker (sheet -4) | Atlas draw | Not used; compact 3 replaces it |
-| Stars (star span, sheet -3) | Screen-space dots | At their own z, fading in over the far quarter so the wrap doesn't pop |
-| Glyph trails from depth (sheet -3, `depth` > 0) | Projected dots | At `scale / 4096` behind the deck |
-| Playfield beams (ship shots, vectors, sheet -3) | Screen-space beams | On the deck plane |
-| Sprites (sheet >= 0), fills (sheet -1), silhouette glow, intro gradient | Screen-space quads | Quads on the deck plane, same shader logic, perspective-correct |
-| HUD (`hudAnchor` set) | Screen anchors | On a plane 3 cm in front of the deck, unclipped, world-locked (never rolls) |
-| Menus and frontend | Screen space | On the deck plane |
-| Clear colour (flash) | Viewport clear | A fill on the deck |
-| Reference raster (sheet -2, Original) | Nearest texture | Original mode: the RGB565 raster as one texture on the deck |
+| Stars (star span, sheet -3, splash) | Screen-space dots | At `12 z / 2^24` (the game projects by 1/z, so z is the true depth); behind, through and in front of the panel; kept a canvas beyond each edge |
+| Glyphs from depth (`glyphTrail`, sheet -3, `depth` > 0): arriving waves, the warp-in, score and reward glyphs | Projected dots | At `scale / 4096`: behind when above 1, in front when below (score glyphs start near you and fly away into the tunnel) |
+| Ship (drawing 0), primary shots (2), secondary shots (15), pickups and heads (3), bodies (6), enemy shots and chain shots (10), companion (13), spawner stars (11), world grid cells and lasers | Screen-space sprites and beams | On the deck: one gameplay plane, so hits read right |
+| Impact rings (drawing 12: hit enemies, destroyed pods), companion burst (13 at scale >= 1) | As above | Effect layer 1 (`VrLayer::Effect1`) |
+| Shattered enemies (drawing 1), reward bursts (5) | As above | Effect layer 2 |
+| The craft breaking up or leaving at a stage clear (drawing 9), the sheepiezapper lightning and target spark (HUD pass) | As above | Effect layer 3 |
+| Death and revival announcements (drawing 16), stage intro text, the warp-out sprite | Screen space | Screen text (`VrLayer::Screen`): centred on the deck, on the HUD plane |
+| HUD (`hudAnchor` set) | Screen anchors | At the world deck's edges by anchor, on the HUD plane, unclipped, world-locked |
+| Pause menu, game over prompt | Centred overlay | Screen text on the HUD plane over the frozen world |
+| Menus and frontend | Screen space | A centred panel on the deck |
+| Clear colour (flash) | Viewport clear | A fill over the canvas's area |
+| Reference raster (sheet -2, Original) | Nearest texture | Original mode: the RGB565 raster of the panning view, as a panel |
 | Enhanced title artwork | RGBA artwork textures | Not loaded yet: the source sprites show instead |
-| Desktop cursor | Window overlay | None; the host's pointer owns it |
+| Desktop cursor | Window overlay | None; the VR pointer replaces it in menus |
+
+The layer tags are set where the source draws (`SourceVisuals::entity` by drawing mode, and
+the zap and screen text in `Game::hud`). The flat renderers ignore them.
 
 Beams in 3D: both endpoints are stage positions, projected per eye in the vertex shader
 and expanded into the same screen-space capsule the flat `BeamMesh` builds, so the
 phosphor core, halo, ramps and the logarithmic RGB10_A2/R8 accumulation and resolve are
-the flat ones. Line width is constant in angle, 2 px per 720 px of playfield height, like
-a vector monitor drawing every line alike. Energy is unchanged: the game already dims
-far grid planes and glyphs. Near and far lines therefore read as they do flat, in both
-eyes, while their positions carry the disparity.
+the flat ones. Line width is constant in angle, 2 px per 720 px of the flat game's screen
+height (half the world deck's height), like a vector monitor drawing every line alike.
+Near and far lines therefore read as they do flat, in both eyes, while their positions
+carry the disparity.
 
 ## Frame protocol
 
-- The host calls `DioramaRenderer::source(canvas, original, decorativeOffset)`, then
+- The host calls `DioramaRenderer::source(canvas, original, decorativeOffset, layout)` (the
+  layout says whether the canvas is the whole world or a panel), `pointer(state)`, then
   `prepareFrame` once per XR frame, then `renderEye` for each eye.
 - `prepareFrame` does all shared work: decoration resampling, depth placement, building
   one beam instance buffer and one sprite vertex buffer, one upload each (`glBufferData`
@@ -102,9 +174,11 @@ eyes, while their positions carry the disparity.
 - `renderEye` only sets the eye's matrices and draws: one instanced draw per beam run,
   one draw per sprite run, then the phosphor resolve into the eye's framebuffer. No
   readback and no buffer maps. The accumulation targets are shared and sized to the eye.
-- `playfieldPoint` intersects a ray with the deck at any pitch and returns logical
-  viewport coordinates; it returns false for rays that miss the deck rectangle, run
-  parallel or hit it from behind.
+- `playfieldPoint` intersects a ray with the deck (the HUD plane while paused) at any pitch
+  and returns deck coordinates, the whole world; it returns false for rays that miss the
+  deck rectangle, run parallel or hit it from behind. The host maps them back: in play a
+  world point W is the game's pointer W / 2, because the source puts the craft at
+  camera + x with the camera at x (`Game::sourceStep`); panels divide out their scale.
 
 ## Evidence
 

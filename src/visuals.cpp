@@ -384,6 +384,8 @@ void SourceVisuals::glyphTrail(Entity &e, int mode) {
     vectorEnergy_ = priorEnergy;
 }
 void SourceVisuals::entity(Entity &e) {
+    const auto layerFirst = canvas_.draws().size();
+    const bool companionBurst = e.drawing == 13 && e.scale >= 1;
     spriteOffsetX_ = spriteOffsetY_ = 0;
     if (e.drawing == 3 || e.drawing == 6 || e.drawing == 10 || e.drawing == 15) {
         spriteOffsetX_ = float(uint32_t(sub32(e.x, player_.worldX)) & 65535u) / 65536.f;
@@ -631,6 +633,29 @@ void SourceVisuals::entity(Entity &e) {
         break;
     default:
         throw std::runtime_error("Unrecovered source drawing mode");
+    }
+    // VR layers (docs/VR_ARCHITECTURE.md, "Draw inventory"): bodies, shots and
+    // pickups stay on the playfield so hits read right; effects rise off it.
+    switch (e.drawing) {
+    case 12: // impact rings (hit enemies, destroyed pods)
+        canvas_.vrLayerSince(layerFirst, VrLayer::Effect1);
+        break;
+    case 13:
+        if (companionBurst)
+            canvas_.vrLayerSince(layerFirst, VrLayer::Effect1);
+        break;
+    case 1: // shattered enemies
+    case 5: // reward bursts
+        canvas_.vrLayerSince(layerFirst, VrLayer::Effect2);
+        break;
+    case 9: // the craft breaking up, or leaving at a stage clear
+        canvas_.vrLayerSince(layerFirst, VrLayer::Effect3);
+        break;
+    case 16: // death and revival announcements
+        canvas_.vrLayerSince(layerFirst, VrLayer::Screen);
+        break;
+    default:
+        break;
     }
     spriteOffsetX_ = spriteOffsetY_ = 0;
 }

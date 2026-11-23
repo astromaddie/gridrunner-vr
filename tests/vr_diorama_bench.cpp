@@ -1,11 +1,12 @@
 // Desktop offscreen bench for the VR diorama renderer (GRPP_VR). No headset:
-// plays a real session to a moment with grid planes and a wave arriving from
-// depth, renders both eyes at 2160x2160 from fixed stage-space head poses with a
+// plays a real session to a busy mid-wave moment, shows the whole world on the
+// deck with effects lifted off it and the tunnel coming through it, renders both eyes at 2160x2160 from fixed stage-space head poses with a
 // 64 mm IPD, writes PNG dumps and side-by-side review images, measures stereo
 // disparity from rendered pixels and prints per-eye GPU time from timer queries.
 #include "grpp/background.hpp"
 #include "grpp/frontend.hpp"
 #include "grpp/game.hpp"
+#include "grpp/options_menu.hpp"
 #include "vr/diorama_renderer.hpp"
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
@@ -202,8 +203,8 @@ struct Bench {
         timer.init();
     }
     void frame(const Canvas &canvas, bool original, const Pose &pose, float tanHalf = 1.f,
-               bool timed = false) {
-        renderer.source(canvas, original, 0);
+               bool timed = false, const vr::DeckLayout &layout = {}) {
+        renderer.source(canvas, original, 0, layout);
         renderer.prepareFrame(0);
         for (int eye = 0; eye < 2; ++eye) {
             const auto view = eyeView(pose, (eye ? .5f : -.5f) * Ipd, tanHalf, EyeSize,
@@ -240,14 +241,6 @@ struct Bench {
         writePng(out / (name + "-sbs.png"), w, h, sbs);
     }
 };
-
-size_t depthGlyphs(const Canvas &c) {
-    size_t n = 0;
-    for (const auto &d : c.draws())
-        if (d.sheet == -3 && !d.decorative && d.depth > 1.01f && !d.referenceOnly)
-            ++n;
-    return n;
-}
 
 // Brightness-weighted centroid in a pixel window.
 std::array<double, 3> centroid(const std::vector<uint8_t> &rgb, int x0, int y0, int x1, int y1) {
@@ -304,42 +297,82 @@ int main(int argc, char **argv) {
             placement.applyEnvironment();
             bench.renderer.placement(placement);
             const DioramaPlacement base = bench.renderer.placement();
+            {
+                const float h = base.deckWidth * 640.f / 480.f;
+                std::printf("[vr-bench] deck %.2f x %.2f m at %.2f m: %.1f deg wide (+-%.1f), %.1f "
+                            "deg tall (+-%.1f); HUD plane %.2f m, effect layers %.2f/%.2f/%.2f m\n",
+                            base.deckWidth, h, base.deckDistance,
+                            2 * std::atan(base.deckWidth / 2 / base.deckDistance) * 180 / Pi,
+                            std::atan(base.deckWidth / 2 / base.deckDistance) * 180 / Pi,
+                            2 * std::atan(h / 2 / base.deckDistance) * 180 / Pi,
+                            std::atan(h / 2 / base.deckDistance) * 180 / Pi, base.hudPlane(),
+                            base.effectLift / 3, base.effectLift * 2 / 3, base.effectLift);
+            }
 
-            // A real session: stage 8 with its recipe background, played by a
-            // steady pointer, to the busiest moment of glyphs arriving from depth.
-            auto game = std::make_unique<Game>(assets);
-            game->stageBackgrounds(true);
-            game->setNativeRate(true, 6);
-            game->deferPresentation(true);
-            game->start(8);
-            bench.renderer.reloadPages(assets);
+            // A real session on stage 8, the ship swept around the world and the
+            // zapper fired now and then, to the busiest mid-wave moment for
+            // effects and things in front of the playfield.
+            auto makeGame = [&]() {
+                auto g = std::make_unique<Game>(assets);
+                g->stageBackgrounds(true);
+                g->setNativeRate(true, 6);
+                g->deferPresentation(true);
+                g->start(8);
+                return g;
+            };
+            auto input = [](int tick) {
+                const int x = 120 + int(100 * std::sin(tick * .004)),
+                          y = 240 + int(60 * std::sin(tick * .0023));
+                const uint32_t held = tick % 1400 < 30 ? 0x20u : 0u;
+                return LogicalInput{x, y, held, held};
+            };
+            auto lifted = [](const Canvas &c) {
+                size_t effects = 0, forward = 0;
+                for (const auto &d : c.draws()) {
+                    if (d.referenceOnly)
+                        continue;
+                    effects += d.vrLayer >= VrLayer::Effect1 && d.vrLayer <= VrLayer::Effect3;
+                    forward += d.sheet == -3 && !d.decorative && d.depth > 0 && d.depth < 1;
+                }
+                return std::pair<size_t, size_t>{effects, forward};
+            };
             int bestTick = 0;
             size_t best = 0;
-            for (int tick = 1; tick <= 1500; ++tick) {
-                game->step({180, 270, 0, 0});
-                if (tick % 25 == 0 && tick >= 300) {
-                    game->renderNative(false, true);
-                    const auto n = depthGlyphs(game->canvas());
-                    if (n > best) {
-                        best = n;
-                        bestTick = tick;
+            {
+                auto g = makeGame();
+                for (int tick = 1; tick <= 3600; ++tick) {
+                    g->step(input(tick));
+                    if (tick % 20 == 0 && tick >= 700 && g->phase() == GamePhase::Playing) {
+                        g->renderNative(false, false);
+                        const auto [effects, forward] = lifted(g->worldCanvas());
+                        if (effects * 8 + forward > best) {
+                            best = effects * 8 + forward;
+                            bestTick = tick;
+                        }
                     }
                 }
             }
-            // Replay to that tick so the canvas is that moment.
-            game = std::make_unique<Game>(assets);
-            game->stageBackgrounds(true);
-            game->setNativeRate(true, 6);
-            game->deferPresentation(true);
-            game->start(8);
-            for (int tick = 1; tick <= bestTick; ++tick)
-                game->step({180, 270, 0, 0});
+            auto gameAt = [&](int ticks) {
+                auto g = makeGame();
+                for (int tick = 1; tick <= ticks; ++tick)
+                    g->step(input(tick));
+                g->renderNative(false, false);
+                return g;
+            };
+            auto game = gameAt(bestTick);
             bench.renderer.reloadPages(assets);
-            game->renderNative(false, true);
-            const Canvas scene = game->canvas();
-            std::cout << "[vr-bench] stage 8 tick " << bestTick << ": " << scene.draws().size()
-                      << " draws, " << depthGlyphs(scene) << " glyph beams in depth, grid "
-                      << (scene.decorativeGrid().valid ? "valid" : "missing") << "\n";
+            const Canvas world = game->worldCanvas();
+            const auto layout = vr::worldLayout(game->player().worldWidth(),
+                                                game->player().worldHeight(),
+                                                game->canvas().height());
+            {
+                const auto [effects, forward] = lifted(world);
+                std::cout << "[vr-bench] stage 8 tick " << bestTick << ": world " << world.width()
+                          << "x" << world.height() << ", " << world.draws().size() << " draws, "
+                          << effects << " effect draws, " << forward
+                          << " glyph beams in front, grid "
+                          << (world.decorativeGrid().valid ? "valid" : "missing") << "\n";
+            }
 
             const Vec3 seated{0, base.deckHeight, 0};
             struct Shot {
@@ -348,113 +381,267 @@ int main(int argc, char **argv) {
                 float pitch;
             };
             const Shot shots[]{
-                {"p00-yaw0", {seated, 0, 0}, 0},
-                {"p00-yaw+30", {seated, 30, 0}, 0},
-                {"p00-yaw-30", {seated, -30, 0}, 0},
-                {"p00-side20cm", {{.2f, seated.y, 0}, 0, 0}, 0},
-                {"p45-yaw0", {seated, 0, -22.5f}, 45},
-                {"p45-side20cm", {{.2f, seated.y, 0}, 0, -22.5f}, 45},
-                {"p60-yaw0", {seated, 0, -30}, 60},
+                {"world-p00-yaw0", {seated, 0, 0}, 0},
+                {"world-p00-yaw+30", {seated, 30, 0}, 0},
+                {"world-p00-side20cm", {{.2f, seated.y, 0}, 0, 0}, 0},
+                {"world-p45-yaw0", {seated, 0, -22.5f}, 45},
+                {"world-p45-side20cm", {{.2f, seated.y, 0}, 0, -22.5f}, 45},
             };
             for (const auto &shot : shots) {
                 auto p = base;
                 p.deckPitch = shot.pitch;
                 bench.renderer.placement(p);
-                bench.frame(scene, false, shot.pose);
+                bench.frame(world, false, shot.pose, 1.f, false, layout);
                 const auto &s = bench.renderer.stats();
-                std::cout << "[vr-bench] " << shot.name << ": beams " << s.beams << " (depth "
-                          << s.depthBeams << "), sprite vertices " << s.spriteVertices
+                std::cout << "[vr-bench] " << shot.name << ": beams " << s.beams << " (glyphs behind "
+                          << s.depthBeams << ", in front " << s.forwardBeams << "), effect draws "
+                          << s.effectDraws << ", sprite vertices " << s.spriteVertices
                           << ", commands " << s.commands << ", background "
-                          << s.nearestBackground << ".." << s.farthestBackground << " m\n";
+                          << s.nearestBackground << ".." << s.farthestBackground
+                          << " m, nearest in front " << s.nearestForward << " m\n";
                 bench.dump(shot.name);
             }
 
-            // Side and top views from outside the diorama: the layers really
-            // spread out behind the deck, and move toward the viewer over time.
+            // Side views from outside: layers behind the deck and in front of it.
             for (float pitch : {0.f, 45.f}) {
                 auto p = base;
                 p.deckPitch = pitch;
                 bench.renderer.placement(p);
-                for (int later = 0; later < 2; ++later) {
-                    auto g = std::make_unique<Game>(assets);
-                    g->stageBackgrounds(true);
-                    g->setNativeRate(true, 6);
-                    g->deferPresentation(true);
-                    g->start(8);
-                    const int ticks = bestTick + later * 30; // 30 native ticks apart
-                    for (int tick = 1; tick <= ticks; ++tick)
-                        g->step({180, 270, 0, 0});
-                    g->renderNative(false, true);
-                    const Canvas c = g->canvas();
-                    const auto planes = projectGrid(c.decorativeGrid());
-                    std::cout << "[vr-bench] pitch " << pitch << " tick " << ticks
-                              << " grid plane distances (m behind the deck):";
-                    for (const auto &plane : planes) {
-                        const float ratio = float(c.decorativeGrid().projection / plane.spacing / 512.);
-                        const float d = p.deckDistance * p.deckDepthScale * (ratio - 1) +
-                                        p.backgroundGap;
-                        std::printf(" %.2f", d);
-                    }
-                    std::cout << "\n";
-                    const std::string suffix = std::string(pitch ? "p45" : "p00") +
-                                               (later ? "-t1" : "-t0");
-                    // Side: from the right, looking left (-X), level.
-                    bench.frame(c, false, {{6.f, 1.2f, -4.f}, 90, 0}, 1.f);
-                    bench.dump("side-" + suffix, false);
-                    // Top: from above, looking straight down.
-                    bench.frame(c, false, {{0, 9.f, -4.f}, 0, -90}, 1.f);
-                    bench.dump("top-" + suffix, false);
-                }
+                const std::string suffix = pitch ? "p45" : "p00";
+                bench.frame(world, false, {{6.f, 1.2f, -3.f}, 90, 0}, 1.f, false, layout);
+                bench.dump("side-" + suffix, false);
+                bench.frame(world, false, {{0, 9.f, -3.f}, 0, -90}, 1.f, false, layout);
+                bench.dump("top-" + suffix, false);
+                // Close side view of the deck and the space in front of it.
+                bench.frame(world, false, {{2.2f, 1.2f, -1.f}, 90, 0}, .6f, false, layout);
+                bench.dump("side-near-" + suffix, false);
             }
 
-            // Stars: the splash's warp field through the frontend.
+            // The tunnel crossing the playfield: follow every plane over
+            // consecutive native ticks (5 ms apart) and measure how far it moves
+            // per tick from the design eye, through the crossover.
+            {
+                bench.renderer.placement(base);
+                const auto &frame = bench.renderer.frame();
+                auto distanceAt = [&](float ratio) {
+                    const Vec3 q = vr::deckPoint(base, frame, 240, 320, ratio, true);
+                    const Vec3 v{q.x - frame.designEye.x, q.y - frame.designEye.y,
+                                 q.z - frame.designEye.z};
+                    return std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
+                };
+                // Analytic: no jump and no change of speed at ratio 1.
+                const float jump = std::abs(distanceAt(1.0005f) - distanceAt(.9995f));
+                const float behind = (distanceAt(1.02f) - distanceAt(1.f)) / .02f,
+                            ahead = (distanceAt(1.f) - distanceAt(.98f)) / .02f;
+                const bool smooth = jump < .001f && std::abs(ahead / behind - 1) < .1f;
+                std::printf("[vr-bench] tunnel mapping at the deck: jump %.5f m, speed %.3f m per "
+                            "ratio behind, %.3f in front: %s\n",
+                            jump, behind, ahead, smooth ? "ok" : "FAIL");
+                failures += !smooth;
+                double worstCross = 0, worstOther = 0;
+                int crossings = 0;
+                std::vector<float> previous;
+                const int first = bestTick;
+                auto g = gameAt(first);
+                for (int tick = first; tick <= first + 300; ++tick) {
+                    if (tick > first) {
+                        g->step(input(tick));
+                        g->renderNative(false, false);
+                    }
+                    auto grid = g->worldCanvas().decorativeGrid();
+                    grid.nearestDepth = 512. * double(vr::ForwardEndRatio);
+                    std::vector<float> ratios;
+                    for (const auto &plane : projectGrid(grid))
+                        ratios.push_back(float(grid.projection / plane.spacing / 512.));
+                    for (float r : ratios) {
+                        // The same plane one tick earlier is the nearest ratio above.
+                        float match = 1.e9f;
+                        for (float q : previous)
+                            if (q >= r && q < match)
+                                match = q;
+                        if (match > 1.e8f || match - r > .2f)
+                            continue;
+                        const double step = std::abs(distanceAt(r) - distanceAt(match));
+                        if (match >= 1 && r < 1) {
+                            worstCross = std::max(worstCross, step);
+                            ++crossings;
+                        } else if (r > .5f && r < 2)
+                            worstOther = std::max(worstOther, step);
+                    }
+                    previous = ratios;
+                    if (tick == first || tick == first + 2 || tick == first + 4) {
+                        const Canvas c = g->worldCanvas();
+                        bench.frame(c, false, {{2.2f, 1.2f, -1.f}, 90, 0}, .6f, false, layout);
+                        bench.dump("cross-side-t" + std::to_string(tick - first), false);
+                        bench.frame(c, false, {seated, 0, 0}, 1.f, false, layout);
+                        bench.dump("cross-eye-t" + std::to_string(tick - first), false);
+                    }
+                }
+                const bool ok = crossings > 0 && worstCross <= 1.25 * worstOther + 1.e-4;
+                std::printf("[vr-bench] tunnel planes over 300 native ticks: %d crossings of the "
+                            "deck, largest step %.4f m crossing vs %.4f m elsewhere near it: %s\n",
+                            crossings, worstCross, worstOther, ok ? "ok" : "FAIL");
+                failures += !ok;
+            }
+
+            // Splash: the frontend's warp field as a centred panel on the deck.
             {
                 Frontend frontend(assets, out / "bench-profile.dat");
                 for (int i = 0; i < 40; ++i)
                     frontend.step({});
                 const Canvas stars = frontend.canvas();
+                const auto panel = vr::panelLayout(480, 640, stars.width(), stars.height());
                 bench.renderer.placement(base);
-                bench.frame(stars, false, {seated, 0, 0});
-                std::cout << "[vr-bench] splash: starfield "
+                bench.frame(stars, false, {seated, 0, 0}, 1.f, false, panel);
+                std::cout << "[vr-bench] splash panel x" << panel.scale << ": starfield "
                           << (stars.starField().valid ? "valid" : "missing") << ", background "
                           << bench.renderer.stats().nearestBackground << ".."
-                          << bench.renderer.stats().farthestBackground << " m\n";
-                bench.dump("splash-stars");
-                bench.frame(stars, false, {{6.f, 1.2f, -4.f}, 90, 0}, 1.f);
-                bench.dump("side-splash-stars", false);
+                          << bench.renderer.stats().farthestBackground << " m, in front "
+                          << bench.renderer.stats().forwardBeams << " beams to "
+                          << bench.renderer.stats().nearestForward << " m\n";
+                bench.dump("splash-panel");
+                bench.frame(stars, false, {{6.f, 1.2f, -3.f}, 90, 0}, 1.f, false, panel);
+                bench.dump("side-splash", false);
             }
 
-            // Original: the raster on the deck.
+            // The menu pointer: beam from the right hand, dot on the deck. Over a
+            // frontend screen, then over a probe with a lifted effect covering
+            // the dot and the beam's last stretch, against the same probe without it.
+            {
+                const Vec3 hand{.22f, 1.0f, -.25f};
+                auto aimAt = [&](const Vec3 &target) {
+                    Vec3 d{target.x - hand.x, target.y - hand.y, target.z - hand.z};
+                    const float len = std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
+                    vr::PointerState ps;
+                    ps.visible = true;
+                    ps.aim = {{hand.x, hand.y, hand.z}, {d.x / len, d.y / len, d.z / len}};
+                    return ps;
+                };
+                bench.renderer.placement(base);
+                Frontend frontend(assets, out / "bench-profile-pointer.dat");
+                for (int i = 0; i < 400; ++i)
+                    frontend.step({});
+                const Canvas menu = frontend.canvas();
+                const auto panel = vr::panelLayout(480, 640, menu.width(), menu.height());
+                bench.frame(menu, false, {seated, 0, 0}, 1.f, false, panel); // sets the frame
+                bench.renderer.pointer(
+                    aimAt(vr::deckPoint(base, bench.renderer.frame(), 240, 330, 0, false)));
+                bench.frame(menu, false, {seated, 0, 0}, 1.f, false, panel);
+                std::cout << "[vr-bench] pointer over the frontend: shown "
+                          << bench.renderer.stats().pointerShown << ", on the deck "
+                          << bench.renderer.stats().pointerOnDeck << "\n";
+                bench.dump("pointer-menu");
+
+                // Probe: a dark lifted block (top effect layer) over the aim point.
+                auto probe = [&](bool covered) {
+                    Canvas c;
+                    c.fill({0, 0, 1, 1}, 0);
+                    if (covered) {
+                        const auto first = c.draws().size();
+                        c.alphaFill({100, 140, 40, 40}, 0x0008, 1.f);
+                        c.vrLayerSince(first, VrLayer::Effect3);
+                    }
+                    return c;
+                };
+                const Canvas open = probe(false), blocked = probe(true);
+                bench.frame(open, false, {seated, 0, 0});
+                const Vec3 target = vr::deckPoint(base, bench.renderer.frame(), 120, 160, 0, false);
+                const auto ps = aimAt(target);
+                bench.renderer.pointer(ps);
+                auto sample = [&](const std::vector<uint8_t> &rgb, const Vec3 &p) {
+                    const auto lv = eyeView({seated, 0, 0}, -Ipd / 2, 1, EyeSize, 0);
+                    const auto q = project(lv, p);
+                    double g = 0;
+                    for (int dy = -1; dy <= 1; ++dy)
+                        for (int dx = -1; dx <= 1; ++dx)
+                            g += rgb[(size_t(int(q[1]) + dy) * EyeSize + size_t(int(q[0]) + dx)) * 3 +
+                                     1];
+                    return g / 9;
+                };
+                const Vec3 dir{ps.aim.direction[0], ps.aim.direction[1], ps.aim.direction[2]};
+                const float t = (target.z - hand.z) / dir.z; // deck is upright at pitch 0
+                const Vec3 dot{target.x, target.y, target.z + .01f},
+                    beam{hand.x + dir.x * (t - .06f), hand.y + dir.y * (t - .06f),
+                         hand.z + dir.z * (t - .06f)};
+                bench.frame(open, false, {seated, 0, 0});
+                const auto clear = bench.left.read();
+                bench.dump("pointer-open");
+                bench.renderer.pointer(ps);
+                bench.frame(blocked, false, {seated, 0, 0});
+                const auto under = bench.left.read();
+                bench.dump("pointer-behind-effect");
+                const double dotRatio = sample(under, dot) / std::max(1., sample(clear, dot)),
+                             beamRatio = sample(under, beam) / std::max(1., sample(clear, beam));
+                const bool ok = std::abs(dotRatio - .5) < .08 && std::abs(beamRatio - .25) < .08 &&
+                                sample(clear, dot) > 60;
+                std::printf("[vr-bench] pointer behind a lifted effect (12 cm): dot %.0f -> %.0f "
+                            "(x%.2f, want 0.5), beam 6 cm short of the deck %.0f -> %.0f (x%.2f, "
+                            "want 0.25): %s\n",
+                            sample(clear, dot), sample(under, dot), dotRatio, sample(clear, beam),
+                            sample(under, beam), beamRatio, ok ? "ok" : "FAIL");
+                failures += !ok;
+                // The same dot seen in a pause menu on the HUD plane, over the world.
+                auto hudLayout = layout;
+                hudLayout.pointerOnHud = true;
+                Canvas paused = world;
+                {
+                    PauseMenu menu;
+                    Canvas overlay;
+                    menu.draw(overlay);
+                    const auto first = paused.draws().size();
+                    paused.centeredUi(overlay);
+                    paused.vrLayerSince(first, VrLayer::Screen);
+                }
+                bench.frame(paused, false, {seated, 0, 0}, 1.f, false, hudLayout);
+                bench.renderer.pointer(
+                    aimAt(vr::deckPoint(base, bench.renderer.frame(), 240, 300, 0, false, true)));
+                bench.frame(paused, false, {seated, 0, 0}, 1.f, false, hudLayout);
+                bench.dump("pointer-pause");
+                bench.renderer.pointer({});
+            }
+
+            // Original: the raster of the panning view as a panel at pitch 45.
             {
                 game->renderNative(true, true);
                 const Canvas original = game->canvas();
                 auto p = base;
                 p.deckPitch = 45;
                 bench.renderer.placement(p);
-                bench.frame(original, true, {seated, 0, -22.5f});
+                bench.frame(original, true, {seated, 0, -22.5f}, 1.f, false,
+                            vr::panelLayout(480, 640, original.width(), original.height()));
                 bench.dump("original-p45");
             }
 
-            // Disparity measured from rendered pixels: one dot on the deck and one
-            // on the farthest grid depth, seen from the design eye at yaw 0.
+            // Disparity measured from rendered pixels, seen from the design eye:
+            // dots on the deck, at the farthest grid depth, on the top effect
+            // layer and in front of the deck (a glyph at ratio 0.6).
             {
                 bench.renderer.placement(base);
                 Canvas probe;
-                probe.beam(120.5f, 100.5f, 120.5f, 100.5f, 0xffff, 2.f, 2.f);
-                probe.beam(120.5f, 220.5f, 120.5f, 220.5f, 0xffff, 2.f, 2.f);
+                probe.beam(120.5f, 60.5f, 120.5f, 60.5f, 0xffff, 2.f, 2.f);
+                probe.beam(120.5f, 260.5f, 120.5f, 260.5f, 0xffff, 2.f, 2.f);
                 probe.depthSince(1, 12.f);
+                probe.beam(60.5f, 160.5f, 60.5f, 160.5f, 0xffff, 2.f, 2.f);
+                probe.vrLayerSince(2, VrLayer::Effect3);
+                probe.beam(180.5f, 160.5f, 180.5f, 160.5f, 0xffff, 2.f, 2.f);
+                probe.depthSince(3, .6f);
                 bench.frame(probe, false, {seated, 0, 0});
                 const auto l = bench.left.read(), r = bench.right.read();
                 bench.dump("disparity-probe");
                 const auto &frame = bench.renderer.frame();
-                const Vec3 nearPoint = vr::deckPoint(base, frame, 120.5f, 100.5f, 0, false),
-                           farPoint = vr::deckPoint(base, frame, 120.5f, 220.5f, 12.f, false);
+                const Vec3 points[4]{vr::deckPoint(base, frame, 120.5f, 60.5f, 0, false),
+                                     vr::deckPoint(base, frame, 120.5f, 260.5f, 12.f, false),
+                                     vr::deckPoint(base, frame, 60.5f, 160.5f, 0, false, false, 3),
+                                     vr::deckPoint(base, frame, 180.5f, 160.5f, .6f, false)};
+                const char *names[4]{"deck", "far grid depth", "top effect layer",
+                                     "in front (ratio 0.6)"};
                 const Pose pose{seated, 0, 0};
                 const auto lv = eyeView(pose, -Ipd / 2, 1, EyeSize, 0),
                            rv = eyeView(pose, Ipd / 2, 1, EyeSize, 0);
                 const double focal = EyeSize / 2.;
-                for (int which = 0; which < 2; ++which) {
-                    const Vec3 point = which ? farPoint : nearPoint;
+                double deck = 0;
+                for (int which = 0; which < 4; ++which) {
+                    const Vec3 point = points[which];
                     const auto pl = project(lv, point), pr = project(rv, point);
                     const auto ml = centroid(l, int(pl[0]) - 40, int(pl[1]) - 40, int(pl[0]) + 40,
                                              int(pl[1]) + 40),
@@ -462,27 +649,34 @@ int main(int argc, char **argv) {
                                              int(pr[1]) + 40);
                     const double depth = seated.z - point.z; // along the view axis
                     const double expected = focal * Ipd / depth, measured = ml[0] - mr[0];
-                    const bool ok = ml[2] > 0 && mr[2] > 0 && std::abs(measured - expected) < .5 &&
-                                    std::abs(ml[1] - mr[1]) < .5;
+                    if (which == 0)
+                        deck = measured;
+                    bool ok = ml[2] > 0 && mr[2] > 0 && std::abs(measured - expected) < .5 &&
+                              std::abs(ml[1] - mr[1]) < .5;
+                    // Nearer than the deck must read crossed: more disparity than the deck.
+                    if (which >= 2)
+                        ok = ok && measured - deck > 0;
                     std::printf("[vr-bench] disparity %s at %.3f m: measured %.2f px, expected "
-                                "%.2f px (64 mm IPD, %.0f px focal), vertical %.2f px: %s\n",
-                                which ? "far grid depth" : "deck", depth, measured, expected,
-                                focal, ml[1] - mr[1], ok ? "ok" : "FAIL");
+                                "%.2f px (64 mm IPD, %.0f px focal), %+.2f px against the deck "
+                                "(%s), vertical %.2f px: %s\n",
+                                names[which], depth, measured, expected, focal, measured - deck,
+                                which == 0 ? "reference" : measured > deck ? "crossed" : "uncrossed",
+                                ml[1] - mr[1], ok ? "ok" : "FAIL");
                     failures += !ok;
                 }
             }
 
-            // playfieldPoint at every pitch: a ray from the seated head through
-            // a known deck point returns that logical point.
+            // playfieldPoint on the whole world at every pitch: a ray from the
+            // seated head through a known world point returns that point.
             for (float pitch : {0.f, 30.f, 45.f, 60.f}) {
                 auto p = base;
                 p.deckPitch = pitch;
                 bench.renderer.placement(p);
-                bench.frame(scene, false, {seated, 0, 0});
+                bench.frame(world, false, {seated, 0, 0}, 1.f, false, layout);
                 const auto &frame = bench.renderer.frame();
                 double worst = 0;
-                for (float x : {10.f, 120.f, 230.f})
-                    for (float y : {10.f, 160.f, 310.f}) {
+                for (float x : {10.f, 240.f, 470.f})
+                    for (float y : {10.f, 320.f, 630.f}) {
                         const Vec3 target = vr::deckPoint(p, frame, x, y, 0, false);
                         Vec3 d{target.x - seated.x, target.y - seated.y, target.z - seated.z};
                         const float len = std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
@@ -497,41 +691,75 @@ int main(int argc, char **argv) {
                 vr::Ray away{{seated.x, seated.y, seated.z}, {0, 0, 1}};
                 float hx, hy;
                 const bool ok = worst < .01 && !bench.renderer.playfieldPoint(away, hx, hy);
-                std::printf("[vr-bench] playfieldPoint pitch %.0f: worst error %.5f logical px, "
-                            "backward ray missed: %s\n",
+                std::printf("[vr-bench] playfieldPoint world 480x640 pitch %.0f: worst error %.5f "
+                            "logical px, backward ray missed: %s\n",
                             pitch, worst, ok ? "ok" : "FAIL");
                 failures += !ok;
             }
 
+            // The host's mapping: a pointed world point W is the game's pointer
+            // W / 2. Hold each target and check where the craft really ends up.
+            {
+                double worst = 0;
+                for (auto [wx, wy] : {std::pair<int, int>{40, 60}, {240, 320}, {440, 600},
+                                      {100, 500}, {400, 100}}) {
+                    auto g = std::make_unique<Game>(assets);
+                    g->setNativeRate(true, 6);
+                    g->start(0);
+                    for (int tick = 0; tick < 300; ++tick)
+                        g->step({wx / 2, wy / 2, 0, 0});
+                    const auto &ship = g->entities().at(EntityPool::Player);
+                    const double sx = (ship.x + g->player().worldX) / 65536.,
+                                 sy = (ship.y + g->player().worldY) / 65536.;
+                    worst = std::max(worst, std::hypot(sx - wx, sy - wy));
+                    std::printf("[vr-bench] pointed at world (%d, %d): craft at (%.1f, %.1f)\n", wx,
+                                wy, sx, sy);
+                }
+                const bool ok = worst < 2.5;
+                std::printf("[vr-bench] pointer to craft across the world: worst %.2f px: %s\n",
+                            worst, ok ? "ok" : "FAIL");
+                failures += !ok;
+            }
+
             // Per-eye GPU time at 2160x2160, read from timer queries a few frames
-            // later (never a finish per pass).
-            for (float pitch : {0.f, 45.f}) {
+            // later (never a finish per pass). The old panning view is timed too,
+            // for a relative comparison.
+            game->renderNative(false, true);
+            const Canvas panning = game->canvas();
+            for (int which = 0; which < 3; ++which) {
+                const float pitch = which == 1 ? 45.f : 0.f;
                 auto p = base;
                 p.deckPitch = pitch;
                 bench.renderer.placement(p);
                 bench.timer.samples[0].clear();
                 bench.timer.samples[1].clear();
                 const auto start = SDL_GetTicksNS();
-                const int frames = 60;
-                for (int i = 0; i < frames; ++i)
-                    bench.frame(scene, false, {seated, 0, pitch ? -22.5f : 0.f}, 1.f, true);
+                const int frames = 40;
+                for (int i = 0; i < frames; ++i) {
+                    if (which < 2)
+                        bench.frame(world, false, {seated, 0, pitch ? -22.5f : 0.f}, 1.f, true,
+                                    layout);
+                    else
+                        bench.frame(panning, false, {seated, 0, 0}, 1.f, true);
+                }
                 glFinish();
                 const double wall = double(SDL_GetTicksNS() - start) / 1.e6 / frames;
                 bench.timer.collect(true);
+                const char *what = which < 2 ? "whole world" : "panning view (old)";
                 if (bench.timer.available) {
                     auto median = [](std::vector<double> v) {
                         std::sort(v.begin(), v.end());
                         return v.empty() ? 0. : v[v.size() / 2];
                     };
-                    std::printf("[vr-bench] gpu pitch %.0f: eye=%.2f/%.2f ms (median of %zu/%zu "
-                                "timer queries), %.2f ms wall per frame\n",
-                                pitch, median(bench.timer.samples[0]),
-                                median(bench.timer.samples[1]), bench.timer.samples[0].size(),
-                                bench.timer.samples[1].size(), wall);
+                    std::printf("[vr-bench] gpu %s pitch %.0f: %zu beams, eye=%.2f/%.2f ms (median "
+                                "of %zu/%zu timer queries), %.2f ms wall per frame\n",
+                                what, pitch, bench.renderer.stats().beams,
+                                median(bench.timer.samples[0]), median(bench.timer.samples[1]),
+                                bench.timer.samples[0].size(), bench.timer.samples[1].size(), wall);
                 } else
-                    std::printf("[vr-bench] gpu pitch %.0f: no GL_EXT_disjoint_timer_query; %.2f "
-                                "ms wall per two-eye frame\n",
-                                pitch, wall);
+                    std::printf("[vr-bench] gpu %s pitch %.0f: %zu beams, no "
+                                "GL_EXT_disjoint_timer_query; %.2f ms wall per two-eye frame\n",
+                                what, pitch, bench.renderer.stats().beams, wall);
             }
         }
         SDL_GL_DestroyContext(context);

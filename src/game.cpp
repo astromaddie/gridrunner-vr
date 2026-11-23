@@ -218,6 +218,7 @@ void Game::hud(SourceVisuals &v, const ChainFrame &f) {
         v.sprite(114, canvas_.width() - 18, canvas_.height() - 7, packOriginalColor(v.color(5)));
     }
     canvas_.anchorSince(livesFirst, HudAnchor::BottomRight);
+    const auto zapFirst = canvas_.draws().size();
     if (player_.bombActive == 1) {
         --player_.bombTicks;
         if (player_.beamMode == 0) {
@@ -261,12 +262,16 @@ void Game::hud(SourceVisuals &v, const ChainFrame &f) {
             --player_.beamMode;
         }
     }
+    // The sheepiezapper's lightning and target spark: a world effect for VR.
+    canvas_.vrLayerSince(zapFirst, VrLayer::Effect3);
+    const auto screenFirst = canvas_.draws().size();
     if (player_.reverseTransition && player_.transitionTicks < 0)
         v.sprite(248, canvas_.width() / 2, canvas_.height() + 20 + player_.transitionTicks * 4);
     if (introTicks_ > 0) {
         announcement_.draw(canvas_, textPalette_);
         --introTicks_;
     }
+    canvas_.vrLayerSince(screenFirst, VrLayer::Screen);
 }
 void Game::stageFinished() {
     if (endurance_) {
@@ -646,5 +651,125 @@ Canvas Game::expandedCanvas() {
     finished.decorativeGrid(grid);
     finished.playfield(canvas_.playfield());
     return finished;
+}
+Canvas Game::worldCanvas() {
+    const int viewWidth = canvas_.width(), viewHeight = canvas_.height();
+    const int width = player_.worldWidth(), height = player_.worldHeight();
+    // The real camera, in source pixels, for the few draws the source makes in
+    // screen space (the craft, its death, the warp in, the zap).
+    const float panX = float(player_.worldX) / 65536.f, panY = float(player_.worldY) / 65536.f;
+    const float centreX = (width - viewWidth) * .5f, centreY = (height - viewHeight) * .5f;
+    Canvas result;
+    result.dimensions(width, height);
+    result.clear(canvas_.clearColor());
+    if (phase_ != GamePhase::StageClear) {
+        // A camera at the world origin on a world-sized canvas: every world draw
+        // lands at its world position, and projection centres sit at the
+        // world's centre, where a centred pan would put them.
+        auto player = player_;
+        player.worldX = player.worldY = 0;
+        GameRandom random(nativeVisualRandom_);
+        EffectRandom effects(nativeVisualEffects_);
+        SourceVisuals visual(result, assets_, player, random, effects);
+        visual.frame(nativeVisualFrame_, nativeVisualPhase_);
+        const auto drawEnd = phase_ == GamePhase::GameOver ? 101u : 116u;
+        for (size_t slot = 0; slot < drawEnd; ++slot) {
+            if (!pool_.at(slot).behavior)
+                continue;
+            const auto &live = pool_.at(slot);
+            const auto &base = nativeDrawBase_->at(slot);
+            auto entity = live;
+            if (base.behavior == live.behavior && base.drawing == live.drawing) {
+                entity = base;
+                if (entity.drawing != 9 && entity.drawing != 16 && live.behavior != 14) {
+                    entity.x = live.x;
+                    entity.y = live.y;
+                    entity.depth = live.depth;
+                    entity.heading = live.heading;
+                    entity.vx = live.vx;
+                    entity.vy = live.vy;
+                }
+                if (entity.drawing == 2)
+                    entity.history = live.history;
+            }
+            if (entity.drawing == 9 || entity.drawing == 16 || entity.drawing == 14) {
+                Canvas local;
+                local.dimensions(viewWidth, viewHeight);
+                auto localPlayer = player_;
+                SourceVisuals localVisual(local, assets_, localPlayer, random, effects);
+                localVisual.frame(nativeVisualFrame_, nativeVisualPhase_);
+                localVisual.entity(entity);
+                // Announcements are screen text: centre them. The rest follow the camera.
+                if (entity.drawing == 16)
+                    local.translate(centreX, centreY);
+                else
+                    local.translate(panX, panY);
+                result.append(local);
+                continue;
+            }
+            if (entity.drawing == 0) {
+                // The craft is drawn in screen space: its world position is camera + x.
+                entity.x = add32(entity.x, player_.worldX);
+                entity.y = add32(entity.y, player_.worldY);
+                for (auto &p : entity.history) {
+                    p.x = add32(p.x, player_.worldX);
+                    p.y = add32(p.y, player_.worldY);
+                }
+            }
+            visual.entity(entity);
+        }
+        const ChainFrame f{pixel(player_.worldX) + 16,
+                           pixel(player_.worldX) + viewWidth - 16,
+                           pixel(player_.worldY) + 16,
+                           pixel(player_.worldY) + viewHeight - 16,
+                           .1f,
+                           frame_ - 1};
+        world_.grid(visual, f, background_[5], false);
+        if (phase_ != GamePhase::GameOver)
+            world_.lasers(visual, f, false);
+    }
+    // HUD to the world's edges, screen text centred, the zap with the camera.
+    for (size_t i = nativeHudFirst_; i < nativeHud_.draws().size(); ++i) {
+        auto d = nativeHud_.draws()[i];
+        float x = d.vrLayer == VrLayer::Screen ? centreX : panX,
+              y = d.vrLayer == VrLayer::Screen ? centreY : panY;
+        switch (d.hudAnchor) {
+        case HudAnchor::BottomLeft:
+            x = 0, y = float(height - viewHeight);
+            break;
+        case HudAnchor::BottomRight:
+            x = float(width - viewWidth), y = float(height - viewHeight);
+            break;
+        case HudAnchor::TopRight:
+            x = float(width - viewWidth), y = 0;
+            break;
+        case HudAnchor::BottomCenter:
+            x = centreX, y = float(height - viewHeight);
+            break;
+        case HudAnchor::None:
+            break;
+        }
+        d.x += x;
+        d.y += y;
+        d.endX += x;
+        d.endY += y;
+        result.appendDraw(d);
+    }
+    auto grid = canvas_.decorativeGrid();
+    if (grid.valid) {
+        // The recipe evaluated over the whole world from the centred camera.
+        grid.first = grid.last = 0;
+        grid.sourceWidth = viewWidth;
+        grid.sourceHeight = viewHeight;
+        grid.width = width;
+        grid.height = height;
+        grid.offsetX = centreX;
+        grid.offsetY = centreY;
+        grid.worldX = centreX * 65536.;
+        grid.worldY = centreY * 65536.;
+        result.decorativeGrid(grid);
+    }
+    result.playfield({true, width, height, 0, 0});
+    return result;
 }
 } // namespace grpp
