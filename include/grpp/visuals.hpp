@@ -73,6 +73,9 @@ class SourceVisuals {
     // (Draw::vrLift) when liftReach_ is set, from its spread past its rest place.
     float liftReach_ = 0;
     uint32_t liftKey_ = 0;
+    // The craft's sequences: their progress (0..1), which sets each piece's lift
+    // from its own profile instead of from its spread. Negative when unused.
+    float liftProgress_ = -1;
     Canvas &canvas_;
     const Assets &assets_;
     PlayerState &player_;

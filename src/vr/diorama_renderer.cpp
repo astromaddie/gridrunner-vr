@@ -1066,6 +1066,13 @@ void DioramaRenderer::addSprite(const Draw &source, Bucket where) {
     style.info[1] = d.opacity * (d.silhouette ? .55f : 1.f);
     addQuad(corners(0), {u0, v0, u1, v0, u1, v1, u0, v1}, style, Kind::Sprites,
             pages_[size_t(d.sheet)], where, lift);
+    // The craft's core (sprite 111) flies off the playfield whole as the craft
+    // leaves: it isn't cut out of the HUD's rectangles, so a centred
+    // announcement can't punch a hole in it. It's one small sprite; the text is
+    // drawn after it and stays readable.
+    if (where == Bucket::Effect3 && d.spriteId == 111)
+        for (size_t i = sprites_.size() - 6; i < sprites_.size(); ++i)
+            sprites_[i].info[2] = 0;
 }
 
 void DioramaRenderer::ensureTargets(int width, int height) {
