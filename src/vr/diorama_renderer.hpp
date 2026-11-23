@@ -100,7 +100,7 @@ class DioramaRenderer final : public EyeRenderer {
 
     struct Stats {
         size_t beams = 0, spriteVertices = 0, commands = 0, depthBeams = 0, forwardBeams = 0,
-               effectDraws = 0;
+               effectDraws = 0, gridDots = 0, gridRamps = 0;
         float nearestBackground = 0, farthestBackground = 0; // metres from the design eye
         float nearestForward = 0;                             // metres from the design eye
         bool pointerShown = false, pointerOnDeck = false;
@@ -109,11 +109,16 @@ class DioramaRenderer final : public EyeRenderer {
     const Stats &stats() const { return stats_; }
     // FNV-1a over the built beams, sprite vertices and draw runs (bench exactness checks).
     uint64_t contentHash() const;
+    // Beam quads end where their light rounds away (on by default; GRPP_VR_TIGHT_BEAMS=0 off).
+    void tightBeams(bool on) { tightBeams_ = on; }
 
   private:
+    // Five RGBA32F texels in the beam texture.
     struct BeamInstance {
-        float a[3], b[3], tint[4], ramp[4], style[4];
+        float a[4], b[4], tint[4], ramp[4], style[4];
     };
+    static constexpr int BeamsPerRow = 800;
+    void uploadBeams();
     struct SpriteVertex {
         float position[3], uv[2], foreground[4], background[4], uvBounds[4], info[4], step[2];
     };
@@ -171,6 +176,10 @@ class DioramaRenderer final : public EyeRenderer {
     int targetWidth_ = 0, targetHeight_ = 0;
     std::array<float, 16> clipPlanes_{};
     Stats stats_;
+    bool tightBeams_ = true;
+    unsigned beamTexture_ = 0, beamIndices_ = 0;
+    int beamRows_ = 0;
+    size_t beamQuads_ = 0;
 };
 
 } // namespace grpp::vr

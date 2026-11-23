@@ -395,7 +395,8 @@ int main(int argc, char **argv) {
                 bench.frame(world, false, shot.pose, 1.f, false, layout);
                 const auto &s = bench.renderer.stats();
                 std::cout << "[vr-bench] " << shot.name << ": beams " << s.beams << " (glyphs behind "
-                          << s.depthBeams << ", in front " << s.forwardBeams << "), effect draws "
+                          << s.depthBeams << ", in front " << s.forwardBeams << ", grid dots "
+                          << s.gridDots << ", grid ramps " << s.gridRamps << "), effect draws "
                           << s.effectDraws << ", sprite vertices " << s.spriteVertices
                           << ", commands " << s.commands << ", background "
                           << s.nearestBackground << ".." << s.farthestBackground
@@ -757,8 +758,11 @@ int main(int argc, char **argv) {
             // for a relative comparison.
             game->renderNative(false, true);
             const Canvas panning = game->canvas();
-            for (int which = 0; which < 3; ++which) {
+            // The last pass is the whole world again with full-reach beam quads, for
+            // the tight-footprint ratio.
+            for (int which = 0; which < 4; ++which) {
                 const float pitch = which == 1 ? 45.f : 0.f;
+                bench.renderer.tightBeams(which != 3);
                 auto p = base;
                 p.deckPitch = pitch;
                 bench.renderer.placement(p);
@@ -767,7 +771,7 @@ int main(int argc, char **argv) {
                 const auto start = SDL_GetTicksNS();
                 const int frames = 40;
                 for (int i = 0; i < frames; ++i) {
-                    if (which < 2)
+                    if (which != 2)
                         bench.frame(world, false, {seated, 0, pitch ? -22.5f : 0.f}, 1.f, true,
                                     layout);
                     else
@@ -776,7 +780,9 @@ int main(int argc, char **argv) {
                 glFinish();
                 const double wall = double(SDL_GetTicksNS() - start) / 1.e6 / frames;
                 bench.timer.collect(true);
-                const char *what = which < 2 ? "whole world" : "panning view (old)";
+                const char *what = which < 2    ? "whole world"
+                                   : which == 2 ? "panning view (old)"
+                                                : "whole world, full-reach quads";
                 if (bench.timer.available) {
                     auto median = [](std::vector<double> v) {
                         std::sort(v.begin(), v.end());

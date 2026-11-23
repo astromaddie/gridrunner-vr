@@ -23,8 +23,9 @@ don't change. Platform and route notes are in `STEAM_FRAME.md`.
 - Simulation and presentation are already split: `Game::step` at 200 Hz, `renderNative`
   rebuilds the canvas without advancing anything. The diorama only reads the canvas.
 - The desktop glad table is GL core 3.3; on a GLES 3 context it skips the 3.2/3.3 names.
-  The renderer needs `glVertexAttribDivisor`, so its constructor takes the context's
-  `GetProcAddress`.
+  The renderer used to need `glVertexAttribDivisor`, so its constructor still takes the
+  context's `GetProcAddress`; beams aren't instanced any more and it needs nothing past
+  the GLES 3.0 core.
 - Desktop bench GPU in WSL: Mesa llvmpipe (software). Its timings are relative only.
 
 ## The diorama
@@ -169,12 +170,14 @@ carry the disparity.
   layout says whether the canvas is the whole world or a panel), `pointer(state)`, then
   `prepareFrame` once per XR frame, then `renderEye` for each eye.
 - `prepareFrame` does all shared work: decoration resampling, depth placement, building
-  one beam instance buffer and one sprite vertex buffer, one upload each (`glBufferData`
-  orphaning), and the Original raster upload. It never touches game state. The
+  one beam buffer and one sprite vertex buffer, one upload each (`glBufferData`
+  orphaning; the beams then go by a GPU copy into an RGBA32F texture, five texels a
+  beam, 800 beams a row), and the Original raster upload. It never touches game state. The
   resampled grid and stars go into kept scratch canvases and are read in place of
   the source's spans, so the canvas is never copied (5.0 to 3.1 ms on the bench,
   same content hash over 120 frames, all 49 bench images byte-identical).
-- `renderEye` only sets the eye's matrices and draws: one instanced draw per beam run,
+- `renderEye` only sets the eye's matrices and draws: one indexed draw per beam run (four
+  vertices a beam, which the vertex shader turns into a beam index and fetches),
   one draw per sprite run, then the phosphor resolve into the eye's framebuffer. No
   readback and no buffer maps. The accumulation targets are shared and sized to the eye.
 - `playfieldPoint` intersects a ray with the deck (the HUD plane while paused) at any pitch
@@ -203,6 +206,7 @@ carry the disparity.
 | Pointer | 2026-11-23 | `pointer-menu`, `pointer-pause`, `pointer-behind-effect`: dot under a 12 cm lifted block at 0.50 of its open brightness, beam 6 cm short of the deck at 0.25 | Not yet |
 | Content a frame ahead, Frame | 2026-11-23 `vr-perf` | Forced runs in standby, `--play`, first 10 s window (36 fps, clocks low, so relative only): ahead off render 6.09 + finish 10.93 ms, ahead on 6.41 + 5.13; `gpu_lag` 0.8 to 1.3 ms, `gpu_tail` 0.1 to 0.3 ms. `TU_DEBUG=sysmem` read 4.0 ms per eye against 4.8 in the same booking, one run each, not adopted | Not yet |
 | GPU per eye, whole world | 2026-11-23 | llvmpipe, relative only, busy stage 8 moment: 55,676 beams, 99-112 ms per eye at pitch 0 and 45, against 88-90 ms for the old panning view's 15,521 beams in the same bench (about 1.2x) | |
+| Tight beam footprints, beams by vertex index | 2026-11-23 `vr-gpu-grid` | llvmpipe: whole world 96.0/99.7 to 56.2/60.1 ms per eye, panning view 80.8/84.0 to 50.1/52.3. Frame, forced standby runs, `--play`: first window 4.78 to 3.35 ms per eye, lowest clock 8.45 to 6.95. All 49 dumps against the previous round: worst pixel 30 at one clip edge, then 6, mean under 0.00003 a channel; frame to frame change of the faint far dots the same to four decimals | Not yet |
 
 Run the bench: `grpp_vr_bench <assets> <output dir>` from a `-DGRPP_VR=ON -DBUILD_TESTING=ON`
 build (needs zlib for the PNG writer). It plays stage 8 to its busiest mid-wave moment,
@@ -212,16 +216,26 @@ checks fail.
 
 ## Open
 
-- The whole-world grid is about 3.6x the beams of the panning view (56k on a busy recipe), though llvmpipe puts the per-eye cost at only about 1.2x.
-  The Frame ran the panning view at 1.4-1.8 ms per eye at full clock in the wear run; read
-  `gpu_eye` from a worn run of this build before deciding on the instanced 3D grid below.
+- GPU cost of the whole-world grid: a worn run needs to confirm `gpu_eye` at 120 Hz with
+  the tight footprints (see Grid cost below). Standby runs scale the old worn 3.2/3.4 ms
+  per eye to roughly 2.3 to 2.8.
 - `SourceVisuals::glyphTrail` reads one byte past a glyph row in some effects (AddressSanitizer,
   `visuals.cpp` row loop, `text[column]` with `column >= text.size()`). It's in the source
   path, not the VR one, and predates this work.
 
 - Enhanced title artwork textures, and the faint grid-dot aggregation the flat beam path
   does, aren't in the diorama yet.
-- Grid cost: compact 3 makes about 12,000 beam instances on a busy recipe. On the
-  Adreno 750 a whole eye measured 2.7 to 2.9 ms off-head (clock unknown) and 7 ms at the
-  lowest clock; read `gpu_eye` from a worn run at 120 Hz before deciding whether to move
-  the grid to an instanced 3D version of the GPU grid shader.
+- Grid cost: a busy stage 8 recipe makes 55,676 beams, 45,240 of them single grid dots
+  (the dotted planes, 15 shades a lattice arm) and 4,024 ramps. Most are faint, so their
+  quads ran out to a halo reach (about 10 to 13 px at 2160) that added nothing: each quad
+  now ends where every term of its light and core exposure is under 0.45 of a step of the
+  RGB10 and R8 targets, which rounds away on blending (`GRPP_VR_TIGHT_BEAMS=0` restores
+  the full reach). Forced standby runs, same booking: first window 4.73-4.84 ms per eye
+  before, 3.35-3.42 after (0.71x); at the lowest clock 8.3-8.5 before, 6.9-7.0 after.
+  At 1080 per eye the time only fell to 1.9-2.1 ms, so about half of what's left doesn't
+  scale with pixels.
+  Tried and dropped: one beam per dotted arm (55,676 beams down to 13,500, CPU build
+  5.5 to 1.6 ms), with the shades summed in the fragment shader. It was slower on the GPU
+  (3.77 against 3.56 ms per eye in the first window, 7.6 against 7.1 at the lowest clock)
+  and changes brightness where far dots overlap, because each separately blended dot
+  rounds to the target (llvmpipe truncates; the Adreno's rounding isn't known).
