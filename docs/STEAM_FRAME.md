@@ -66,7 +66,8 @@ the distance in stereo. Its pitch is a setting: 0° is upright, and tilting it b
 lays the whole diorama down like a table, for trying a tilted deck later. The ship
 follows where the controller points on the playfield, like touch Control 1.
 
-`include/grpp/vr_view.hpp` is the seam between the VR host and the renderer.
+`include/grpp/vr_view.hpp` is the seam between the VR host and the renderer. The diorama
+renderer, its key map and evidence are in `VR_ARCHITECTURE.md`.
 
 ## Open
 

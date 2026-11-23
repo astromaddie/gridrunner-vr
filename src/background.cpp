@@ -210,9 +210,13 @@ void drawPreciseBackground(Canvas &canvas, const DecorativeGrid &grid, double fr
         canvas.appendDraw(marker);
         return;
     }
-    for (const auto &p : planes)
+    for (const auto &p : planes) {
+        const auto first = canvas.draws().size();
         pattern(canvas, p.color, p.x, p.y, p.spacing, p.rx, p.ry, p.shades, p.mode, p.energy,
                 grid.width, grid.height, compact);
+        // The plane's own projection depth, relative to the nearest plane (512).
+        canvas.depthSince(first, float(grid.projection / p.spacing / 512.));
+    }
 }
 void drawPreciseStars(Canvas &canvas, const DecorativeStars &field, double frameOffset, double left,
                       double top, double right, double bottom) {
@@ -226,9 +230,12 @@ void drawPreciseStars(Canvas &canvas, const DecorativeStars &field, double frame
             depth += period;
         depth += 1.;
         const double x = double(star[0]) / depth + 120., y = double(star[1]) / depth + 160.;
-        if (x > left && x < right && y > top && y < bottom)
+        if (x > left && x < right && y > top && y < bottom) {
             canvas.beam(float(x + .5), float(y + .5), float(x + .5), float(y + .5), 0xffff, 1.f,
                         1.f);
+            // VR depth: stars travel from 12x the playfield distance to the playfield.
+            canvas.depthSince(canvas.draws().size() - 1, float(1. + 11. * depth / period));
+        }
     }
 }
 Canvas resampleDecoration(const Canvas &source, double frameOffset, int compact) {
