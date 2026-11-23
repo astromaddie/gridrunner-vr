@@ -13,7 +13,7 @@ namespace grpp::vr {
 class ProbeRenderer final : public EyeRenderer {
   public:
     // fieldSize returns the current edition's logical viewport (240x320 or 400x400).
-    explicit ProbeRenderer(std::function<std::pair<int, int>()> fieldSize);
+    ProbeRenderer(std::function<std::pair<int, int>()> fieldSize, float eyeHeight);
     ~ProbeRenderer() override;
     void prepareFrame(double predictedDisplaySeconds) override;
     void renderEye(int eye, const EyeView &view) override;
@@ -33,6 +33,7 @@ class ProbeRenderer final : public EyeRenderer {
     float pointerX_ = -1, pointerY_ = -1;
     bool held_ = false;
     double time_ = 0;
+    float eyeHeight_ = 1.2f;
 };
 
 } // namespace grpp::vr

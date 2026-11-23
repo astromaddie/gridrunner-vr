@@ -34,8 +34,9 @@ struct FrameTiming {
 
 class Host {
   public:
-    // Needs the window's GL context current (desktop GL 4.3+, GLX).
-    static std::unique_ptr<Host> create(SDL_Window *window, std::string &error);
+    // Needs the window's GL context current (desktop GL 4.3+, GLX). eyeHeight
+    // puts the starting head that high in play space (the renderer's design eye).
+    static std::unique_ptr<Host> create(SDL_Window *window, float eyeHeight, std::string &error);
     virtual ~Host() = default;
 
     // Drains runtime events and drives the session state machine.
@@ -57,6 +58,8 @@ class Host {
     // Re-anchor the play space on the head's current yaw and position.
     virtual void recentre() = 0;
     virtual void haptic(float amplitude, float seconds) = 0;
+    // Diagnostic runs render in standby and keep the game running.
+    virtual bool forcedRender() const = 0;
 };
 
 } // namespace grpp::vr

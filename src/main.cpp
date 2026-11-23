@@ -11,6 +11,7 @@
 #include "original_tables.hpp"
 #include <SDL3/SDL_main.h>
 #ifdef GRPP_VR
+#include "vr/diorama_renderer.hpp"
 #include "xr/probe_renderer.hpp"
 #include "xr/xr_host.hpp"
 #include <cstdlib>
@@ -405,16 +406,37 @@ int run(const Options &opt) {
     renderer.frameQueue(1);
 #ifdef GRPP_VR
     // xrWaitFrame paces the loop; the window is never swapped.
+    // The diorama is the eye renderer. GRPP_VR_PROBE=1 swaps in the two-eye
+    // probe (flat eye colours, corner markers, a plain panel) for bring-up checks.
+    grpp::vr::DioramaPlacement vrPlacement;
+    vrPlacement.applyEnvironment();
+    vrPlacement.repair();
+    std::unique_ptr<grpp::vr::EyeRenderer> eyeRendererOwner;
+    std::unique_ptr<grpp::vr::DioramaRenderer> vrDiorama;
+    const char *probeKey = std::getenv("GRPP_VR_PROBE");
+    if (probeKey && std::atoi(probeKey) != 0) {
+        eyeRendererOwner = std::make_unique<grpp::vr::ProbeRenderer>(
+            [&s]() { return std::pair<int, int>{s.fieldWidth(), s.fieldHeight()}; },
+            vrPlacement.deckHeight);
+        SDL_Log("[vr] eye renderer: probe (GRPP_VR_PROBE)");
+    } else {
+        // Its glad table is desktop GL 3.3; the loader fills anything that missed.
+        vrDiorama = std::make_unique<grpp::vr::DioramaRenderer>(
+            s.assets, vrPlacement,
+            [](const char *name) { return reinterpret_cast<void *>(SDL_GL_GetProcAddress(name)); });
+        SDL_Log("[vr] eye renderer: diorama, deck %.2f m away at %.2f m, %.2f m wide, depth %.2f, "
+                "pitch %.1f deg",
+                double(vrPlacement.deckDistance), double(vrPlacement.deckHeight),
+                double(vrPlacement.deckWidth), double(vrPlacement.deckDepthScale),
+                double(vrPlacement.deckPitch));
+    }
+    grpp::vr::EyeRenderer *eyeRenderer = vrDiorama ? static_cast<grpp::vr::EyeRenderer *>(vrDiorama.get())
+                                                   : eyeRendererOwner.get();
     std::string vrError;
-    auto vrHost = grpp::vr::Host::create(window, vrError);
+    auto vrHost = grpp::vr::Host::create(window, vrPlacement.deckHeight, vrError);
     if (!vrHost)
         throw std::runtime_error("OpenXR: " + vrError);
-    // The diorama renderer plugs in here through the same seam; until then the
-    // probe draws.
-    auto vrProbe = std::make_unique<grpp::vr::ProbeRenderer>(
-        [&s]() { return std::pair<int, int>{s.fieldWidth(), s.fieldHeight()}; });
-    grpp::vr::EyeRenderer *eyeRenderer = vrProbe.get();
-    SDL_Log("[vr] eye renderer: probe");
+    uint64_t vrPagesKey = 0;
     grpp::vr::PadState vrPrevious;
     sfvr_view_button vrViewButton{};
     float vrLastHitX = -1, vrLastHitY = -1;
@@ -1267,7 +1289,8 @@ int run(const Options &opt) {
             SDL_Log("[vr] focus %s; simulation %s", vrFocused ? "gained" : "lost",
                     vrFocused ? "running" : "frozen");
         }
-        focused = vrFocused;
+        // A diagnostic forced render keeps the game running off-head.
+        focused = vrFocused || vrHost->forcedRender();
         {
             // Controllers enter through the game's own pad path: edges go to the
             // same handler as SDL button presses, held state through padHeld().
@@ -1331,7 +1354,6 @@ int run(const Options &opt) {
                 }
             }
             vrPrevious = pad;
-            vrProbe->pointer(s.pointerX, s.pointerY, pointerHeld);
         }
 #endif
 #ifdef GRPP_APP_CHECKS
@@ -1597,6 +1619,17 @@ int run(const Options &opt) {
             if (focused && !s.paused)
                 measureDecoration();
             decorativeCamera.apply(s.canvas, decorativeCameraFraction);
+            if (vrDiorama) {
+                // Edition and stage changes swap the sprite pages, as for the flat renderer.
+                const uint64_t pagesKey =
+                    (uint64_t(s.assets.arse()) << 63) ^ (uint64_t(int(s.mode)) << 56) ^
+                    (uint64_t(s.frontend->assetRevision()) << 28) ^ uint64_t(s.game.assetRevision());
+                if (pagesKey != vrPagesKey) {
+                    vrPagesKey = pagesKey;
+                    vrDiorama->reloadPages(s.assets);
+                }
+                vrDiorama->source(s.canvas, s.reference, decorativeOffset);
+            }
         });
         ++rendered;
         continue;

@@ -5,6 +5,8 @@
 #
 #   tools/steam_frame/frame.sh install PACKAGE_DIR   # copy, register, set 120 Hz, verify
 #   tools/steam_frame/frame.sh run SECONDS [dump]    # Steam launch, collect the log
+#     dump = frame number: forced render off-head, both eyes dumped then
+#     FRAME_DIAG_EXTRA="GRPP_VR_ARGS=--play GRPP_VR_DECK_PITCH=45" adds one-shot exports
 #
 # FRAME_HOST (default frame), FRAME_LOCK (default ~/.local/bin/frame-lock.sh),
 # FRAME_SESSION (booking name), FRAME_PURPOSE, FRAME_REFRESH (default 120).
@@ -92,6 +94,10 @@ run)
     if [[ -n "$dump" ]]; then
         # One-shot diagnostics: the launcher reads this file and deletes it.
         remote "mkdir -p ~/$logs/dumps && rm -f ~/$logs/dumps/*.ppm && printf 'export GRPP_VR_FORCE_RENDER=1\nexport GRPP_VR_DUMP_DIR=%s\nexport GRPP_VR_DUMP_FRAME=%s\n' \"\$HOME/$logs/dumps\" \"$dump\" > ~/$logs/diag.env"
+        # FRAME_DIAG_EXTRA: more one-shot exports, e.g. "GRPP_VR_ARGS=--play GRPP_VR_DECK_PITCH=45".
+        for kv in ${FRAME_DIAG_EXTRA:-}; do
+            remote "printf 'export %s\n' '$kv' >> ~/$logs/diag.env"
+        done
         armed=1
     fi
     read -r id gameid < <(appid)

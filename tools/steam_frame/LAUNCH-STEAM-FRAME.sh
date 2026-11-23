@@ -14,4 +14,6 @@ if [ -f "$logs/diag.env" ]; then
     rm -f "$logs/diag.env"
 fi
 cd "$here" || exit 1
-exec "$here/grpp_enhanced_vr" --assets "$here/assets" "$@" >"$logs/run.log" 2>&1
+# GRPP_VR_ARGS only comes from diag.env (e.g. --play for a dump in play).
+# shellcheck disable=SC2086
+exec "$here/grpp_enhanced_vr" --assets "$here/assets" ${GRPP_VR_ARGS:-} "$@" >"$logs/run.log" 2>&1

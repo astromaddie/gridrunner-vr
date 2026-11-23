@@ -52,8 +52,8 @@ void multiply(const float a[16], const float b[16], float out[16]) {
 
 } // namespace
 
-ProbeRenderer::ProbeRenderer(std::function<std::pair<int, int>()> fieldSize)
-    : fieldSize_(std::move(fieldSize)) {
+ProbeRenderer::ProbeRenderer(std::function<std::pair<int, int>()> fieldSize, float eyeHeight)
+    : fieldSize_(std::move(fieldSize)), eyeHeight_(eyeHeight) {
     const unsigned vs = compile(GL_VERTEX_SHADER, vertexSource),
                    fs = compile(GL_FRAGMENT_SHADER, fragmentSource);
     program_ = glCreateProgram();
@@ -97,10 +97,12 @@ void ProbeRenderer::prepareFrame(double predictedDisplaySeconds) {
     const auto [fw, fh] = fieldSize_ ? fieldSize_() : std::pair<int, int>{240, 320};
     // Panel, then a 2 cm dot at the pointer, 1 cm in front of the panel.
     const float z = -PanelDistance;
-    const float px = (pointerX_ / float(fw) - .5f) * w, py = (.5f - pointerY_ / float(fh)) * h;
+    const float px = (pointerX_ / float(fw) - .5f) * w,
+                py = eyeHeight_ + (.5f - pointerY_ / float(fh)) * h;
     const float d = held_ ? .02f : .012f;
     const float vertices[] = {
-        -w / 2, -h / 2, z, w / 2, -h / 2, z, -w / 2, h / 2, z, w / 2, h / 2, z,
+        -w / 2, eyeHeight_ - h / 2, z, w / 2, eyeHeight_ - h / 2, z,
+        -w / 2, eyeHeight_ + h / 2, z, w / 2, eyeHeight_ + h / 2, z,
         px - d, py - d, z + .01f, px + d, py - d, z + .01f, px - d, py + d, z + .01f, px + d, py + d, z + .01f};
     glBindBuffer(GL_ARRAY_BUFFER, buffer_);
     glBufferSubData(GL_ARRAY_BUFFER, 0, sizeof vertices, vertices);
@@ -154,7 +156,7 @@ bool ProbeRenderer::playfieldPoint(const Ray &ray, float &x, float &y) const {
         return false;
     float w = 0, h = 0;
     panel(w, h);
-    const float hx = ray.origin[0] + ray.direction[0] * t, hy = ray.origin[1] + ray.direction[1] * t;
+    const float hx = ray.origin[0] + ray.direction[0] * t, hy = ray.origin[1] + ray.direction[1] * t - eyeHeight_;
     const auto [fw, fh] = fieldSize_ ? fieldSize_() : std::pair<int, int>{240, 320};
     const float u = (hx / w + .5f) * float(fw), v = (.5f - hy / h) * float(fh);
     if (u < 0 || v < 0 || u >= float(fw) || v >= float(fh))

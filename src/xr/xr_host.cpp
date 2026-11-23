@@ -126,7 +126,7 @@ struct EyeSwapchain {
 };
 
 struct GpuTimer {
-    std::array<GLuint, 8> queries{}; // begin/end pairs, four frames deep
+    std::array<GLuint, 12> queries{}; // begin, after eye 0, after eye 1; four frames deep
     std::array<bool, 4> pending{};
     int slot = 0;
     bool available = false;
@@ -136,7 +136,7 @@ class OpenXrHost final : public Host {
   public:
     ~OpenXrHost() override { shutdown(); }
 
-    bool init(SDL_Window *window, std::string &error);
+    bool init(SDL_Window *window, float eyeHeight, std::string &error);
     void pollEvents() override;
     bool sessionRunning() const override { return running_; }
     bool focused() const override { return state_ == XR_SESSION_STATE_FOCUSED; }
@@ -146,6 +146,7 @@ class OpenXrHost final : public Host {
     const PadState &pad() const override { return pad_; }
     void recentre() override { recentrePending_ = true; }
     void haptic(float amplitude, float seconds) override;
+    bool forcedRender() const override { return forceRender_; }
 
   private:
     bool check(XrResult result, const char *what);
@@ -194,6 +195,10 @@ class OpenXrHost final : public Host {
     bool recentrePending_ = false;
     GpuTimer gpu_{};
     float lastGpuMs_ = -1;
+    float lastGpuEyeMs_[2] = {-1, -1};
+    double gpuEyeSum_[2] = {0, 0};
+    unsigned long gpuEyeFrames_ = 0;
+    float eyeHeight_ = 1.2f;
     std::string dumpDir_;
     uint64_t dumpFrame_ = 0;
     bool dumped_ = false;
@@ -357,8 +362,12 @@ bool OpenXrHost::createSession(std::string &error) {
     XrReferenceSpaceCreateInfo space{XR_TYPE_REFERENCE_SPACE_CREATE_INFO};
     space.poseInReferenceSpace.orientation.w = 1;
     space.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_LOCAL;
+    // Play space: LOCAL with its origin eyeHeight_ below the starting head, so
+    // the head sits at the diorama's design eye height, seated or standing.
+    space.poseInReferenceSpace.position.y = -eyeHeight_;
     if (!check(xrCreateReferenceSpace(session_, &space, &play_), "LOCAL space"))
         return error = "no LOCAL space", false;
+    space.poseInReferenceSpace.position.y = 0;
     space.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_VIEW;
     check(xrCreateReferenceSpace(session_, &space, &view_), "VIEW space");
 
@@ -596,7 +605,8 @@ bool OpenXrHost::createActions() {
     return actionsAttached_;
 }
 
-bool OpenXrHost::init(SDL_Window *, std::string &error) {
+bool OpenXrHost::init(SDL_Window *, float eyeHeight, std::string &error) {
+    eyeHeight_ = std::clamp(eyeHeight, .3f, 2.5f);
     const char *names[] = {"wait", "app", "render", "finish", "thread"};
     sfvr_perf_init(&perf_, 10.0, names, 5);
     dumpDir_ = envOr("GRPP_VR_DUMP_DIR", "");
@@ -792,6 +802,7 @@ void OpenXrHost::applyRecentre(XrTime time) {
         const float baseYaw = std::atan2(-bf[0], -bf[2]);
         info.poseInReferenceSpace.orientation = {0, std::sin(baseYaw / 2), 0, std::cos(baseYaw / 2)};
         info.poseInReferenceSpace.position = base.pose.position;
+        info.poseInReferenceSpace.position.y -= eyeHeight_;
         if (XR_SUCCEEDED(xrCreateReferenceSpace(session_, &info, &next))) {
             xrDestroySpace(play_);
             play_ = next;
@@ -886,7 +897,7 @@ bool OpenXrHost::frame(EyeRenderer &renderer, const std::function<void(const Fra
         // Standby gives the couch pose; a forced render uses a fixed straight-ahead one.
         if (forceRender_ && (!located || !state.shouldRender)) {
             for (int eye = 0; eye < 2; ++eye) {
-                views[size_t(eye)].pose = {{0, 0, 0, 1}, {eye ? .0345f : -.0345f, 0, 0}};
+                views[size_t(eye)].pose = {{0, 0, 0, 1}, {eye ? .0345f : -.0345f, eyeHeight_, 0}};
                 views[size_t(eye)].fov = eye == 0 ? XrFovf{-1.028f, 0.885f, 0.864f, -1.048f}
                                                   : XrFovf{-0.885f, 1.028f, 0.864f, -1.048f};
             }
@@ -920,12 +931,19 @@ bool OpenXrHost::frame(EyeRenderer &renderer, const std::function<void(const Fra
             renderer.prepareFrame(timing.displaySeconds);
             if (gpu_.available) {
                 if (gpu_.pending[size_t(gpu_.slot)]) {
-                    GLuint64 begin = 0, end = 0;
-                    glGetQueryObjectui64v(gpu_.queries[size_t(gpu_.slot) * 2], GL_QUERY_RESULT, &begin);
-                    glGetQueryObjectui64v(gpu_.queries[size_t(gpu_.slot) * 2 + 1], GL_QUERY_RESULT, &end);
-                    lastGpuMs_ = float(double(end - begin) * 1e-6);
+                    // Read four frames late, so this never waits on the GPU.
+                    GLuint64 t[3] = {};
+                    for (int i = 0; i < 3; ++i)
+                        glGetQueryObjectui64v(gpu_.queries[size_t(gpu_.slot) * 3 + size_t(i)],
+                                              GL_QUERY_RESULT, &t[i]);
+                    lastGpuMs_ = float(double(t[2] - t[0]) * 1e-6);
+                    lastGpuEyeMs_[0] = float(double(t[1] - t[0]) * 1e-6);
+                    lastGpuEyeMs_[1] = float(double(t[2] - t[1]) * 1e-6);
+                    gpuEyeSum_[0] += lastGpuEyeMs_[0];
+                    gpuEyeSum_[1] += lastGpuEyeMs_[1];
+                    ++gpuEyeFrames_;
                 }
-                glQueryCounter(gpu_.queries[size_t(gpu_.slot) * 2], GL_TIMESTAMP);
+                glQueryCounter(gpu_.queries[size_t(gpu_.slot) * 3], GL_TIMESTAMP);
             }
             std::array<uint32_t, 2> index{};
             for (int eye = 0; eye < 2; ++eye) {
@@ -959,6 +977,8 @@ bool OpenXrHost::frame(EyeRenderer &renderer, const std::function<void(const Fra
                 }
                 if (!dumped_ && frames_ + 1 >= dumpFrame_)
                     dumpEye(eye, chain, eyeView.framebuffer);
+                if (gpu_.available)
+                    glQueryCounter(gpu_.queries[size_t(gpu_.slot) * 3 + 1 + size_t(eye)], GL_TIMESTAMP);
                 // Zink: flush each finished eye so the GPU starts on it now.
                 glFlush();
                 auto &p = projected[size_t(eye)];
@@ -972,7 +992,6 @@ bool OpenXrHost::frame(EyeRenderer &renderer, const std::function<void(const Fra
             if (!dumped_ && frames_ + 1 >= dumpFrame_)
                 dumped_ = true;
             if (gpu_.available) {
-                glQueryCounter(gpu_.queries[size_t(gpu_.slot) * 2 + 1], GL_TIMESTAMP);
                 gpu_.pending[size_t(gpu_.slot)] = true;
                 gpu_.slot = (gpu_.slot + 1) % int(gpu_.pending.size());
             }
@@ -1015,9 +1034,17 @@ bool OpenXrHost::frame(EyeRenderer &renderer, const std::function<void(const Fra
     }
     char line[256];
     if (sfvr_perf_poll(&perf_, now, line, sizeof line))
-        SDL_Log("%s period=%.2fms eye=%dx%d state=%d%s", line,
+    {
+        char eyes[48] = "n/a";
+        if (gpuEyeFrames_)
+            std::snprintf(eyes, sizeof eyes, "%.2f/%.2fms", gpuEyeSum_[0] / double(gpuEyeFrames_),
+                          gpuEyeSum_[1] / double(gpuEyeFrames_));
+        gpuEyeSum_[0] = gpuEyeSum_[1] = 0;
+        gpuEyeFrames_ = 0;
+        SDL_Log("%s gpu_eye=%s period=%.2fms eye=%dx%d state=%d%s", line, eyes,
                 double(state.predictedDisplayPeriod) * 1e-6, eyes_[0].width, eyes_[0].height,
                 int(state_), state.shouldRender ? "" : (forceRender_ ? " standby forced" : " standby"));
+    }
     return ended && (submitted || !render);
 }
 
@@ -1051,9 +1078,9 @@ void OpenXrHost::shutdown() {
 
 } // namespace
 
-std::unique_ptr<Host> Host::create(SDL_Window *window, std::string &error) {
+std::unique_ptr<Host> Host::create(SDL_Window *window, float eyeHeight, std::string &error) {
     auto host = std::make_unique<OpenXrHost>();
-    if (!host->init(window, error))
+    if (!host->init(window, eyeHeight, error))
         return nullptr;
     return host;
 }

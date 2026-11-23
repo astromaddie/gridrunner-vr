@@ -367,8 +367,11 @@ void SourceVisuals::glyphTrail(Entity &e, int mode) {
                         const int y = add32(sub32(py, fixed16((canvas_.height() / 2))),
                                             add32(asr32(mul32(xx, asr32(b, shift)), 8),
                                                   asr32(mul32(yy, asr32(a, shift)), 8)));
+                        const auto first = canvas_.draws().size();
                         cross(x / depth + (canvas_.width() / 2), y / depth + (canvas_.height() / 2),
                               c);
+                        // Scale 4096 projects 1:1 onto the playfield.
+                        canvas_.depthSince(first, float(p.scale) / 4096.f);
                     }
                     xx = add32(xx, w);
                 }

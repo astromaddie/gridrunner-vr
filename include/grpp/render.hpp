@@ -38,6 +38,10 @@ struct Draw {
     bool introGradient = false, smoothIntro = false, titleLogo = false, legacyTitleCredit = false;
     bool levelSelectArrow = false;
     int spriteId = -1; // Presentation replacements retain source UVs, including fragments.
+    // VR diorama only: distance from the viewer as a ratio of the playfield's
+    // distance in this draw's own projection (grid, stars, glyphs arriving from
+    // depth). 0 means on the playfield plane. The flat renderers ignore it.
+    float depth = 0;
 };
 // Only the noninteractive procedural background is eligible for resampling.
 struct DecorativeGrid {
@@ -140,6 +144,10 @@ class Canvas {
     const PlayfieldBounds &playfield() const { return playfield_; }
     void playfield(const PlayfieldBounds &bounds) { playfield_ = bounds; }
     void markDecorativeLast() { draws_.back().decorative = true; }
+    void depthSince(size_t first, float depth) {
+        for (size_t i = first; i < draws_.size(); ++i)
+            draws_[i].depth = depth;
+    }
     void markReferenceGeometrySince(size_t first) {
         for (size_t i = first; i < draws_.size(); ++i)
             if (draws_[i].sheet == -3 && !draws_[i].referenceOnly)

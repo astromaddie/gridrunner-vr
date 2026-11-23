@@ -66,7 +66,8 @@ the distance in stereo. Its pitch is a setting: 0° is upright, and tilting it b
 lays the whole diorama down like a table, for trying a tilted deck later. The ship
 follows where the controller points on the playfield, like touch Control 1.
 
-`include/grpp/vr_view.hpp` is the seam between the VR host and the renderer.
+`include/grpp/vr_view.hpp` is the seam between the VR host and the renderer. The diorama
+renderer, its key map and evidence are in `VR_ARCHITECTURE.md`.
 
 ## Building for the Frame
 
@@ -115,6 +116,7 @@ follows the shared booking: claim, check nothing else is running, release.
 tools/steam_frame/frame.sh install ~/build/gridrunner-frame/package/GridrunnerVR
 tools/steam_frame/frame.sh run 40          # Steam launch, 40 s, pulls run.log
 tools/steam_frame/frame.sh run 40 240      # forced render off-head, both eyes dumped at frame 240
+FRAME_DIAG_EXTRA="GRPP_VR_ARGS=--play GRPP_VR_DECK_PITCH=45" tools/steam_frame/frame.sh run 40 300
 ```
 
 `install` copies the package to `~/devkit-game/GridrunnerVR/`, registers it as a
@@ -128,7 +130,9 @@ The launcher keeps everything that has to survive under `$XDG_DATA_HOME`
 (`~/.local/share` when unset): saves and options in
 `Llamasoft/GridrunnerPlusPlus-Enhanced/` (SDL's pref path), logs in
 `Llamasoft/GridrunnerVR-logs/run.log`. Eye dumps are armed with a one-shot
-`diag.env` in the logs folder, which the launcher reads and deletes.
+`diag.env` in the logs folder, which the launcher reads and deletes. A forced
+render also keeps the game running off-head, and `GRPP_VR_ARGS` in that file
+(say `--play`) goes on the command line, so a dump can come from play.
 
 ## VR host
 
@@ -157,11 +161,17 @@ The launcher keeps everything that has to survive under `$XDG_DATA_HOME`
   fps, missed refreshes counted from `predictedDisplayTime` steps, the wait in
   `xrWaitFrame`, the app's own time between frames, eye render, the final wait,
   thread CPU, per-eye CPU, GPU, the display period and the eye size.
-- `probe_renderer.cpp`: the two-eye probe until the diorama renderer lands.
-  Left eye clears dark red with a white square top left, right eye dark blue with
-  a yellow square top right, and a grey 0.9 x 1.2 m panel stands 1.5 m ahead
-  with a green dot at the game's pointer. It draws with a `#version 300 es`
-  program, the same dialect as the game's shaders.
+- The eye renderer is the diorama (`src/vr/diorama_renderer.cpp`, see
+  `VR_ARCHITECTURE.md`). Each XR frame the host hands it the game's canvas
+  (`source(canvas, original, decorativeOffset)`) after `s.draw()` and before
+  `prepareFrame`, reloads its sprite pages when the edition or stage pages change,
+  and passes `SDL_GL_GetProcAddress` as its loader. The play space is LOCAL with
+  the starting head put at `deck_height` (1.2 m by default), so the deck meets
+  you at eye level seated or standing; a View hold re-anchors it the same way.
+- `GRPP_VR_PROBE=1` swaps in the two-eye probe (`probe_renderer.cpp`): left eye
+  dark red with a white square top left, right eye dark blue with a yellow square
+  top right, and a grey panel where the deck would be. It's for bring-up checks
+  when the picture itself is in doubt.
 
 The VR build asks SDL for a desktop GL 4.3 core context (Zink gives 4.6), since
 SteamVR's GL binding needs 4.3 or newer. Mesa takes GLSL ES 3.00 on desktop core
@@ -215,6 +225,12 @@ Steam launches of the probe build, headset on the couch:
   in the right (2160 wide), with the green pointer dot on it. `glGetError` is 0
   after each eye.
 
+Diorama runs (same day, merged build, `--play`, forced render, dumps at frame
+300): both eyes show the game in play on the deck at pitch 0 and at 45, and
+`gpu_eye` (timestamp queries, read four frames late) gives 2.7 to 2.9 ms per eye
+in the first window and about 7 ms per eye later, when standby's 8 fps lets the
+GPU drop to 231 MHz. Details in `VR_ARCHITECTURE.md`.
+
 Not shown yet, because they need the headset on a head (`FOCUSED`): the loop
 holding 120 Hz in `[vr-perf]` (standby throttles `xrWaitFrame` to 10 to 36 fps,
 so those numbers say nothing about cost; GPU time was about 1 ms a frame for the
@@ -223,7 +239,8 @@ probe), the active interaction profile and the bound sources for each action
 
 ## Open
 
-- A worn run of the probe build: `[vr-perf]` at 120 Hz with missed near 0, the
+- A worn run of the diorama build: `[vr-perf]` at 120 Hz with missed near 0 and
+  `gpu_eye` at the top GPU clock, the
   `active profile` and `bound` lines, and each control in the table above doing
   its job in the menus and in play.
 - Beam renderer cost at about 2160² per eye, times two, on the Adreno 750.
