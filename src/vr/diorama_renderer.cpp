@@ -91,6 +91,7 @@ void main(){uv=texcoord;worldPosition=position;foreground=foregroundIn;backgroun
 const char *spriteFragmentSource = R"(#version 300 es
 precision highp float;
 uniform sampler2D image;uniform float radianceScale;uniform vec4 clipPlanes[4];
+HUD_HOLD_OUT
 in vec2 uv;in vec3 worldPosition;
 flat in vec4 foreground;flat in vec4 background;flat in vec4 uvBounds;flat in vec4 info;flat in vec2 sampleStep;
 layout(location=0) out vec4 outputColor;layout(location=1) out vec4 beamCoverage;
@@ -104,7 +105,8 @@ vec3 encodeLight(vec3 rgb){
 }
 vec3 encodePremultiplied(vec3 rgb,float a){return a>0.0?encodeLight(rgb/a)*a:encodeLight(rgb);}
 void main(){
- if(info.z>0.5)for(int i=0;i<4;++i)if(dot(clipPlanes[i].xyz,worldPosition)+clipPlanes[i].w<0.0)discard;
+ if(info.z>0.5&&info.z<1.5)for(int i=0;i<4;++i)if(dot(clipPlanes[i].xyz,worldPosition)+clipPlanes[i].w<0.0)discard;
+ if(info.z>1.5&&heldOut(worldPosition,true))discard;
  int mode=int(info.x+0.5);float opacity=info.y;
  beamCoverage=vec4(0);
  if(mode==4){float b=clamp((127.0-203.0/256.0*(159.5-abs(uv.y-159.5)))/255.0,0.0,1.0);outputColor=vec4(encodeLight(vec3(0,0,b)),1);beamCoverage.a=1.0;return;}
@@ -168,7 +170,8 @@ void main(){
  vec2 d=pb-pa;float len=length(d);vec2 u=len>1.e-6?d/len:vec2(1,0),n=vec2(-u.y,u.x);
  float lu=(corner==1||corner==2)?len+radius:-radius,lv=corner>=2?radius:-radius;
  vec2 ndc=(pa+u*lu+n*lv)/viewportSize*2.0-1.0;
- gl_Position=vec4(ndc,0,1);
+ // Each end at its own depth, for effect beams tested against effect sprites.
+ gl_Position=vec4(ndc,clamp(lu>len*0.5?cb.z/cb.w:ca.z/ca.w,-1.0,1.0),1);
  strokeLocal=vec2(lu,lv);strokeBeam=vec2(len,w);strokeTint=tint;strokeRamp=ramp;
  beamStyle=vec4(intensity,style.y,style.z,0);clipEnabled=style.w;
  // The stage point under this corner on the beam's own layer plane, carried
@@ -239,6 +242,25 @@ unsigned link(const char *vertex, const char *fragment) {
         throw std::runtime_error("Diorama program link failed");
     return p;
 }
+// Forward content kept out of the HUD's rectangles as this eye sees them (from
+// the real eye position onto the HUD plane). frontOnly: only where it's nearer
+// than the HUD plane.
+const char *hudHoldOut =
+    "uniform vec3 eyePosition,hudCentre,hudNormal,hudRight,hudUp;uniform vec4 hudSize;uniform "
+    "vec4 hudRects[6];uniform int hudCount;\n"
+    "bool heldOut(vec3 wp,bool frontOnly){if(frontOnly&&dot(wp-hudCentre,hudNormal)<=0.0)return "
+    "false;vec3 r=wp-eyePosition;float den=dot(r,hudNormal);if(abs(den)<=1.e-6)return false;vec3 "
+    "q=eyePosition+r*(dot(hudCentre-eyePosition,hudNormal)/den)-hudCentre;vec2 g=vec2((dot(q,"
+    "hudRight)/hudSize.x+0.5)*hudSize.z,(0.5-dot(q,hudUp)/hudSize.y)*hudSize.w);for(int i=0;i<6;"
+    "++i)if(i<hudCount&&all(greaterThan(g,hudRects[i].xy))&&all(lessThan(g,hudRects[i].zw)))"
+    "return true;return false;}\n";
+std::string spriteFragment(bool phosphor) {
+    std::string s = spriteFragmentSource;
+    s.replace(s.find("HUD_HOLD_OUT"), 12, hudHoldOut);
+    if (phosphor)
+        s.insert(s.find('\n') + 1, "#define PHOSPHOR_COLOR\n");
+    return s;
+}
 std::string beamFragment3d() {
     std::string s = beamFragmentSource;
     auto replace = [&](const std::string &from, const std::string &to) {
@@ -247,21 +269,17 @@ std::string beamFragment3d() {
             throw std::logic_error("Beam fragment layout changed");
         s.replace(pos, from.size(), to);
     };
-    replace("uniform vec4 beamStyle;",
-            "flat in vec4 beamStyle;in vec4 worldH;flat in float clipEnabled;uniform vec4 "
-            "clipPlanes[4];uniform vec3 eyePosition,hudCentre,hudNormal,hudRight,hudUp;uniform "
-            "vec4 hudSize;uniform vec4 hudRects[6];uniform int hudCount;");
+    replace("uniform vec4 beamStyle;", std::string("flat in vec4 beamStyle;in vec4 worldH;flat in "
+                                                   "float clipEnabled;uniform vec4 clipPlanes[4];") +
+                                           hudHoldOut);
     // clipEnabled 1: clipped to the playfield box. 2: in front of the playfield,
     // held out of the HUD's rectangles as this eye sees them, so the HUD is never
-    // behind a line that crosses it.
+    // behind a line that crosses it. 3: an effect, held out where it's nearer
+    // than the HUD (it's drawn before the HUD, which covers it where it's behind).
     replace("void main(){",
             "void main(){\n vec3 wp=worldH.xyz/worldH.w;\n if(clipEnabled>0.5&&clipEnabled<1.5){"
             "for(int i=0;i<4;++i)if(dot(clipPlanes[i].xyz,wp)+clipPlanes[i].w<0.0)discard;}\n"
-            " if(clipEnabled>1.5){vec3 r=wp-eyePosition;float den=dot(r,hudNormal);if(abs(den)>1.e-6)"
-            "{vec3 q=eyePosition+r*(dot(hudCentre-eyePosition,hudNormal)/den)-hudCentre;vec2 g=vec2("
-            "(dot(q,hudRight)/hudSize.x+0.5)*hudSize.z,(0.5-dot(q,hudUp)/hudSize.y)*hudSize.w);for("
-            "int i=0;i<6;++i)if(i<hudCount&&all(greaterThan(g,hudRects[i].xy))&&all(lessThan(g,"
-            "hudRects[i].zw)))discard;}}");
+            " if(clipEnabled>1.5&&heldOut(wp,clipEnabled>2.5))discard;");
     return s;
 }
 float environment(const char *name, float fallback) {
@@ -285,7 +303,12 @@ void DioramaPlacement::applyEnvironment() {
     deckDepthScale = environment("GRPP_VR_DECK_DEPTH_SCALE", deckDepthScale);
     deckPitch = environment("GRPP_VR_DECK_PITCH", deckPitch);
     tunnelForward = environment("GRPP_VR_DECK_TUNNEL_FORWARD", tunnelForward);
-    effectLift = environment("GRPP_VR_DECK_EFFECT_LIFT", effectLift);
+    // deck_effect_lift (the old top effect layer, metres) reads as the reach of
+    // the largest effects when deck_effect_forward isn't set.
+    effectForward = environment("GRPP_VR_DECK_EFFECT_LIFT", effectForward);
+    effectForward = environment("GRPP_VR_DECK_EFFECT_FORWARD", effectForward);
+    effectMedium = environment("GRPP_VR_DECK_EFFECT_MEDIUM", effectMedium);
+    effectSmall = environment("GRPP_VR_DECK_EFFECT_SMALL", effectSmall);
     nearFade = environment("GRPP_VR_DECK_NEAR_FADE", nearFade);
     repair();
 }
@@ -299,10 +322,27 @@ void DioramaPlacement::repair() {
     fix(deckDepthScale, .02f, 2.f, .3f);
     fix(deckPitch, 0.f, 80.f, 0.f);
     fix(tunnelForward, 0.f, 1.f, 1.f);
-    fix(effectLift, 0.f, .3f, .12f);
+    fix(effectForward, 0.f, 1.f, .7f);
+    fix(effectMedium, 0.f, 1.f, .55f);
+    fix(effectSmall, 0.f, 1.f, .3f);
     fix(nearFade, .3f, 1.5f, .5f);
-    fix(hudLift, 0.f, .2f, .03f);
+    fix(hudLift, 0.f, .2f, .14f);
+    // Effects stay 10 cm behind the near fade.
+    effectForward = std::min(effectForward, std::max(0.f, deckDistance - nearFade - .1f));
     fix(backgroundGap, 0.f, 1.f, .05f);
+}
+
+float DioramaPlacement::effectReach(int effectClass) const {
+    switch (effectClass) {
+    case 3:
+        return effectForward;
+    case 2:
+        return effectForward * effectMedium;
+    case 1:
+        return effectForward * effectSmall;
+    default:
+        return 0;
+    }
 }
 
 DeckFrame deckFrame(const DioramaPlacement &p, int logicalWidth, int logicalHeight) {
@@ -369,13 +409,13 @@ float forwardFade(const DioramaPlacement &p, float distance) {
     return t * t * (3 - 2 * t);
 }
 Vec3 deckPoint(const DioramaPlacement &p, const DeckFrame &f, float x, float y, float depth,
-               bool background, bool hud, int lift) {
+               bool background, bool hud, float lift) {
     const Vec3 onDeck = f.centre + f.right * ((x / f.logicalWidth - .5f) * f.width) +
                         f.up * ((.5f - y / f.logicalHeight) * f.height);
     if (hud)
         return onDeck + f.normal * p.hudPlane();
     if (lift > 0)
-        return onDeck + f.normal * (p.effectLift * float(std::min(lift, 3)) / 3.f);
+        return onDeck + f.normal * lift;
     if (depth <= 0 && !background)
         return onDeck;
     // Each layer keeps its centre-eye picture: points move along the ray from the
@@ -407,10 +447,8 @@ DioramaRenderer::DioramaRenderer(const Assets &assets, DioramaPlacement placemen
     active_.worldWidth = LogicalWidth;
     active_.worldHeight = LogicalHeight;
     active_.referenceHeight = LogicalHeight;
-    spritePrograms_[0] = link(spriteVertexSource, spriteFragmentSource);
-    std::string encoded = spriteFragmentSource;
-    encoded.insert(encoded.find('\n') + 1, "#define PHOSPHOR_COLOR\n");
-    spritePrograms_[1] = link(spriteVertexSource, encoded.c_str());
+    spritePrograms_[0] = link(spriteVertexSource, spriteFragment(false).c_str());
+    spritePrograms_[1] = link(spriteVertexSource, spriteFragment(true).c_str());
     for (auto p : spritePrograms_) {
         glUseProgram(p);
         glUniform1i(glGetUniformLocation(p, "image"), 0);
@@ -732,7 +770,7 @@ void DioramaRenderer::build(const Canvas &src) {
         addQuad({{{0, 0}, {canvasWidth_, 0}, {canvasWidth_, canvasHeight_}, {0, canvasHeight_}}},
                 {0, 0, 1, 0, 1, 1, 0, 1}, style, Kind::Sprites, pages_[0], Bucket::Play);
     }
-    stats_.nearestBackground = stats_.nearestForward = 1.e9f;
+    stats_.nearestBackground = stats_.nearestForward = stats_.nearestEffect = 1.e9f;
     // Draw order is layer order, far to near: there's no depth buffer, sprites
     // cover what came before them and beams add light.
     for (auto &list : lists_)
@@ -796,6 +834,8 @@ void DioramaRenderer::build(const Canvas &src) {
         stats_.nearestBackground = 0;
     if (stats_.nearestForward > 1.e8f)
         stats_.nearestForward = 0;
+    if (stats_.nearestEffect > 1.e8f)
+        stats_.nearestEffect = 0;
 }
 
 DioramaRenderer::Bucket DioramaRenderer::bucket(const Draw &d, bool star) const {
@@ -838,9 +878,15 @@ void DioramaRenderer::addDraw(const Draw &d, bool star, Bucket where) {
     addBeam(beam, d.decorative || star, where);
 }
 
-namespace {
-int liftOf(int where) { return where >= 2 && where <= 4 ? where - 1 : 0; }
-} // namespace
+// Effects in depth: each draw at its own share of its class's reach.
+float DioramaRenderer::liftOf(const Draw &d, Bucket where, bool end) {
+    if (where < Bucket::Effect1 || where > Bucket::Effect3)
+        return 0;
+    const float share = std::clamp(end ? d.vrLiftEnd : d.vrLift, 0.f, 1.f);
+    const float lift = placement_.effectReach(int(where) - int(Bucket::Effect1) + 1) * share;
+    stats_.nearestEffect = std::min(stats_.nearestEffect, placement_.deckDistance - lift);
+    return lift;
+}
 
 void DioramaRenderer::addBeam(const Draw &d, bool background, Bucket where) {
     const bool point = d.x == d.endX && d.y == d.endY,
@@ -851,7 +897,8 @@ void DioramaRenderer::addBeam(const Draw &d, bool background, Bucket where) {
     if (std::max({c.r, c.g, c.b}) == 0 || energy <= 0)
         return;
     const bool hud = where == Bucket::Hud;
-    const int lift = liftOf(int(where));
+    const bool effect = where >= Bucket::Effect1 && where <= Bucket::Effect3;
+    const float liftA = liftOf(d, where, false), liftB = liftOf(d, where, true);
     if (where == Bucket::Forward) {
         // Gone before it reaches the face.
         const float distance = forwardDistance(placement_, d.depth);
@@ -864,9 +911,9 @@ void DioramaRenderer::addBeam(const Draw &d, bool background, Bucket where) {
     BeamInstance b{};
     const bool layered = background || d.depth > 0;
     const Vec3 a = deckPoint(placement_, frame_, deckX(d.x), deckY(d.y), d.depth, background, hud,
-                             lift),
+                             liftA),
                e = deckPoint(placement_, frame_, deckX(d.endX), deckY(d.endY), d.depth, background,
-                             hud, lift);
+                             hud, liftB);
     b.a[0] = a.x, b.a[1] = a.y, b.a[2] = a.z;
     b.b[0] = e.x, b.b[1] = e.y, b.b[2] = e.z;
     b.tint[0] = c.r / 255.f, b.tint[1] = c.g / 255.f, b.tint[2] = c.b / 255.f;
@@ -884,9 +931,10 @@ void DioramaRenderer::addBeam(const Draw &d, bool background, Bucket where) {
     b.style[0] = (profile ? 1.4f : 2.f) * d.beamWidth * (d.patternedBeam && point ? 2.f / 1.4f : 1.f);
     b.style[1] = gridDot ? .42f : profile == 1 ? .14f : .38f;
     b.style[2] = gridDot ? 3.f : profile == 1 ? 2.f : 4.f;
-    // Behind and on the playfield: clipped to its box. Effects and the HUD:
-    // unclipped. In front: free of the box, held out of the HUD.
-    b.style[3] = where == Bucket::Forward ? 2.f : (hud || lift) ? 0.f : 1.f;
+    // Behind and on the playfield: clipped to its box. The HUD: unclipped. In
+    // front: free of the box, held out of the HUD. Effects: free of the box, held
+    // out of the HUD where they're nearer than it.
+    b.style[3] = where == Bucket::Forward ? 2.f : effect ? 3.f : hud ? 0.f : 1.f;
     if (layered && where == Bucket::Behind) {
         const Vec3 v = a - frame_.designEye;
         const float distance = std::sqrt(dot(v, v));
@@ -896,8 +944,12 @@ void DioramaRenderer::addBeam(const Draw &d, bool background, Bucket where) {
         } else
             ++stats_.depthBeams;
     }
-    if (commands_.empty() || commands_.back().kind != Kind::Beams)
-        commands_.push_back({Kind::Beams, 0, beams_.size(), 0});
+    // Effect beams are depth-tested against the effect sprites, so a fragment
+    // nearer than a spark hides it and one behind it doesn't.
+    const int depth = effect ? 3 : 0;
+    if (commands_.empty() || commands_.back().kind != Kind::Beams ||
+        commands_.back().depth != depth)
+        commands_.push_back({Kind::Beams, 0, beams_.size(), 0, depth});
     beams_.push_back(b);
     ++commands_.back().count;
     stats_.gridDots += gridDot;
@@ -906,10 +958,10 @@ void DioramaRenderer::addBeam(const Draw &d, bool background, Bucket where) {
 
 void DioramaRenderer::addQuad(const std::array<std::array<float, 2>, 4> &logical,
                               const std::array<float, 8> &uv, const SpriteVertex &style, Kind kind,
-                              unsigned texture, Bucket where) {
+                              unsigned texture, Bucket where, float lift) {
     const bool hud = where == Bucket::Hud;
-    const int lift = liftOf(int(where));
-    const bool depth = (hud || lift) && kind == Kind::Sprites;
+    const bool effect = where >= Bucket::Effect1 && where <= Bucket::Effect3;
+    const int depth = kind != Kind::Sprites ? 0 : hud ? 1 : effect ? 2 : 0;
     if (commands_.empty() || commands_.back().kind != kind || commands_.back().texture != texture ||
         commands_.back().depth != depth)
         commands_.push_back({kind, texture, sprites_.size(), 0, depth});
@@ -920,7 +972,8 @@ void DioramaRenderer::addQuad(const std::array<std::array<float, 2>, 4> &logical
         v.position[0] = p.x, v.position[1] = p.y, v.position[2] = p.z;
         v.uv[0] = uv[size_t(k * 2)];
         v.uv[1] = uv[size_t(k * 2 + 1)];
-        v.info[2] = hud || lift ? 0.f : 1.f;
+        // 1: clipped to the playfield box. 2: held out of the HUD where nearer.
+        v.info[2] = hud ? 0.f : effect ? 2.f : 1.f;
         v.info[3] = depth ? 1.f : 0.f;
         sprites_.push_back(v);
     }
@@ -931,6 +984,7 @@ void DioramaRenderer::addSprite(const Draw &source, Bucket where) {
     Draw d = source;
     const float lw = canvasWidth_, lh = canvasHeight_;
     SpriteVertex style{};
+    const float lift = liftOf(d, where, false);
     if (d.sheet == -1 && !d.smoothIntro) {
         const auto ink = colour(d.color, true, d.opacity);
         std::copy(ink.begin(), ink.end(), style.foreground);
@@ -939,7 +993,7 @@ void DioramaRenderer::addSprite(const Draw &source, Bucket where) {
         style.info[1] = 1;
         addQuad({{{d.x, d.y}, {d.x + d.width, d.y}, {d.x + d.width, d.y + d.height},
                   {d.x, d.y + d.height}}},
-                {0, 0, 1, 0, 1, 1, 0, 1}, style, Kind::Sprites, pages_[0], where);
+                {0, 0, 1, 0, 1, 1, 0, 1}, style, Kind::Sprites, pages_[0], where, lift);
         return;
     }
     if (d.smoothIntro) {
@@ -947,7 +1001,7 @@ void DioramaRenderer::addSprite(const Draw &source, Bucket where) {
         style.info[1] = 1;
         const float v0 = -d.y / d.height, v1 = (lh - d.y) / d.height;
         addQuad({{{0, 0}, {lw, 0}, {lw, lh}, {0, lh}}}, {0, v0, 1, v0, 1, v1, 0, v1}, style,
-                Kind::Sprites, pages_[0], where);
+                Kind::Sprites, pages_[0], where, lift);
         return;
     }
     if (d.sheet < 0 || size_t(d.sheet) >= pages_.size())
@@ -986,12 +1040,12 @@ void DioramaRenderer::addSprite(const Draw &source, Bucket where) {
         glow.step[1] = 1.5f / th;
         const float gu = 2 / tw, gv = 2 / th;
         addQuad(corners(2), {u0 - gu, v0 - gv, u1 + gu, v0 - gv, u1 + gu, v1 + gv, u0 - gu, v1 + gv},
-                glow, Kind::Glow, pages_[size_t(d.sheet)], where);
+                glow, Kind::Glow, pages_[size_t(d.sheet)], where, lift);
     }
     style.info[0] = d.paint.keyed ? 1.f : 0.f;
     style.info[1] = d.opacity * (d.silhouette ? .55f : 1.f);
     addQuad(corners(0), {u0, v0, u1, v0, u1, v1, u0, v1}, style, Kind::Sprites,
-            pages_[size_t(d.sheet)], where);
+            pages_[size_t(d.sheet)], where, lift);
 }
 
 void DioramaRenderer::ensureTargets(int width, int height) {
@@ -1079,20 +1133,22 @@ void DioramaRenderer::renderEye(int, const EyeView &view) {
     glUniform3f(glGetUniformLocation(beamProgram_, "deckNormal"), frame_.normal.x,
                 frame_.normal.y, frame_.normal.z);
     glUniform4fv(glGetUniformLocation(beamProgram_, "clipPlanes"), 4, clipPlanes_.data());
-    {
+    // The HUD hold-out, for forward lines and for effects (sprites and beams).
+    for (const unsigned program : {beamProgram_, sprite}) {
         const auto &f = frame_;
         const Vec3 hud = f.centre + f.normal * placement_.hudPlane();
-        glUniform3f(glGetUniformLocation(beamProgram_, "eyePosition"), view.eyePosition[0],
+        glUseProgram(program);
+        glUniform3f(glGetUniformLocation(program, "eyePosition"), view.eyePosition[0],
                     view.eyePosition[1], view.eyePosition[2]);
-        glUniform3f(glGetUniformLocation(beamProgram_, "hudCentre"), hud.x, hud.y, hud.z);
-        glUniform3f(glGetUniformLocation(beamProgram_, "hudNormal"), f.normal.x, f.normal.y,
+        glUniform3f(glGetUniformLocation(program, "hudCentre"), hud.x, hud.y, hud.z);
+        glUniform3f(glGetUniformLocation(program, "hudNormal"), f.normal.x, f.normal.y,
                     f.normal.z);
-        glUniform3f(glGetUniformLocation(beamProgram_, "hudRight"), f.right.x, f.right.y, f.right.z);
-        glUniform3f(glGetUniformLocation(beamProgram_, "hudUp"), f.up.x, f.up.y, f.up.z);
-        glUniform4f(glGetUniformLocation(beamProgram_, "hudSize"), f.width, f.height,
+        glUniform3f(glGetUniformLocation(program, "hudRight"), f.right.x, f.right.y, f.right.z);
+        glUniform3f(glGetUniformLocation(program, "hudUp"), f.up.x, f.up.y, f.up.z);
+        glUniform4f(glGetUniformLocation(program, "hudSize"), f.width, f.height,
                     float(f.logicalWidth), float(f.logicalHeight));
-        glUniform4fv(glGetUniformLocation(beamProgram_, "hudRects"), 6, hudRects_.data());
-        glUniform1i(glGetUniformLocation(beamProgram_, "hudCount"), hudRectCount_);
+        glUniform4fv(glGetUniformLocation(program, "hudRects"), 6, hudRects_.data());
+        glUniform1i(glGetUniformLocation(program, "hudCount"), hudRectCount_);
     }
     glActiveTexture(GL_TEXTURE0);
     unsigned program = 0;
@@ -1105,16 +1161,25 @@ void DioramaRenderer::renderEye(int, const EyeView &view) {
             glBindTexture(GL_TEXTURE_2D, beamTexture_);
             glActiveTexture(GL_TEXTURE0);
             glBlendFuncSeparate(GL_ONE, GL_ONE_MINUS_SRC_COLOR, GL_ONE, GL_ONE);
-            glDisable(GL_DEPTH_TEST);
+            // Effect beams: hidden where an effect sprite is nearer, never
+            // writing depth (they're light, not surfaces).
+            if (command.depth == 3 && phosphor) {
+                glEnable(GL_DEPTH_TEST);
+                glDepthFunc(GL_LEQUAL);
+                glDepthMask(GL_FALSE);
+            } else
+                glDisable(GL_DEPTH_TEST);
             glDrawElements(GL_TRIANGLES, GLsizei(command.count * 6), GL_UNSIGNED_INT,
                            reinterpret_cast<void *>(command.first * 6 * sizeof(uint32_t)));
             continue;
         }
-        // Lifted sprites leave their depth for the pointer: they're drawn far
-        // to near, so the last write is the nearest. Nothing is depth-tested.
+        // Lifted sprites leave their depth for the pointer. Effect sprites,
+        // each at its own depth, are depth-tested among themselves, so the
+        // nearest fragment wins whatever order they came in. The HUD is drawn
+        // after them, in front, and always writes.
         if (command.depth && phosphor) {
             glEnable(GL_DEPTH_TEST);
-            glDepthFunc(GL_ALWAYS);
+            glDepthFunc(command.depth == 2 ? GL_LESS : GL_ALWAYS);
             glDepthMask(GL_TRUE);
         } else
             glDisable(GL_DEPTH_TEST);

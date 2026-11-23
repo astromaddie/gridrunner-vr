@@ -300,13 +300,14 @@ int main(int argc, char **argv) {
             {
                 const float h = base.deckWidth * 640.f / 480.f;
                 std::printf("[vr-bench] deck %.2f x %.2f m at %.2f m: %.1f deg wide (+-%.1f), %.1f "
-                            "deg tall (+-%.1f); HUD plane %.2f m, effect layers %.2f/%.2f/%.2f m\n",
+                            "deg tall (+-%.1f); HUD plane %.2f m, effects reach %.2f/%.2f/%.2f m "
+                            "(small/medium/large)\n",
                             base.deckWidth, h, base.deckDistance,
                             2 * std::atan(base.deckWidth / 2 / base.deckDistance) * 180 / Pi,
                             std::atan(base.deckWidth / 2 / base.deckDistance) * 180 / Pi,
                             2 * std::atan(h / 2 / base.deckDistance) * 180 / Pi,
                             std::atan(h / 2 / base.deckDistance) * 180 / Pi, base.hudPlane(),
-                            base.effectLift / 3, base.effectLift * 2 / 3, base.effectLift);
+                            base.effectReach(1), base.effectReach(2), base.effectReach(3));
             }
 
             // A real session on stage 8, the ship swept around the world and the
@@ -417,6 +418,161 @@ int main(int argc, char **argv) {
                 // Close side view of the deck and the space in front of it.
                 bench.frame(world, false, {{2.2f, 1.2f, -1.f}, 90, 0}, .6f, false, layout);
                 bench.dump("side-near-" + suffix, false);
+            }
+
+            Canvas burstWorld;
+            // Effects in depth: find a craft break-up, an enemy shatter and a
+            // reward burst in a long session, and show each particle at its own
+            // depth (side views a few ticks apart, eye pairs). Lift per draw is
+            // read back from the draws and the placement, so the numbers are the
+            // ones the renderer used.
+            {
+                bench.renderer.placement(base);
+                struct Moment {
+                    const char *name;
+                    int tick = 0;
+                    size_t score = 0;
+                };
+                // Reward bursts (drawing 5) have no constructor in this source, so
+                // the small class is shown by an impact ring instead.
+                Moment moments[3]{{"craft-breakup"}, {"enemy-shatter"}, {"impact-ring"}};
+                auto classify = [](const Canvas &c, bool dying) {
+                    std::array<size_t, 3> n{};
+                    for (const auto &d : c.draws()) {
+                        if (d.referenceOnly)
+                            continue;
+                        if (dying && d.vrLayer == VrLayer::Effect3 && d.sheet >= 0)
+                            ++n[0];
+                        if (d.vrLayer == VrLayer::Effect2 && d.sheet >= 0 && d.vrLift > 0)
+                            ++n[1];
+                        if (d.vrLayer == VrLayer::Effect1 && d.sheet == -3 && d.vrLift > 0)
+                            ++n[2];
+                    }
+                    return n;
+                };
+                {
+                    // effects-trace.txt: tick, dying, then per class (small, medium,
+                    // large) beams/sprites and the largest lift share.
+                    std::FILE *trace = std::fopen((out / "effects-trace.txt").string().c_str(), "w");
+                    auto g = makeGame();
+                    int deathStart = -1;
+                    for (int tick = 1; tick <= 14000; ++tick) {
+                        g->step(input(tick));
+                        const bool dying = g->player().transitionTicks < 0 &&
+                                           !g->player().reverseTransition;
+                        if (dying && deathStart < 0)
+                            deathStart = tick;
+                        if (!dying)
+                            deathStart = -1;
+                        if (tick % 3 || tick < 300)
+                            continue;
+                        g->renderNative(false, false);
+                        const auto n = classify(g->worldCanvas(), dying);
+                        if (trace) {
+                            // Per class: draws (beams, sprites) and the largest share.
+                            std::array<int, 6> count{};
+                            std::array<float, 3> top{};
+                            for (const auto &d : g->worldCanvas().draws())
+                                if (!d.referenceOnly && d.vrLayer >= VrLayer::Effect1 &&
+                                    d.vrLayer <= VrLayer::Effect3) {
+                                    const int k = int(d.vrLayer) - int(VrLayer::Effect1);
+                                    ++count[size_t(k * 2 + (d.sheet >= 0))];
+                                    top[size_t(k)] = std::max(top[size_t(k)],
+                                                              std::max(d.vrLift, d.vrLiftEnd));
+                                }
+                            if (count[0] + count[1] + count[2] + count[3] + count[4] + count[5])
+                                std::fprintf(trace, "%d %d %d/%d %.2f %d/%d %.2f %d/%d %.2f\n",
+                                             tick, int(dying), count[0], count[1], top[0], count[2],
+                                             count[3], top[1], count[4], count[5], top[2]);
+                        }
+                        // The break-up a little way in, the others at their busiest.
+                        if (dying && moments[0].tick == 0 && tick - deathStart >= 12 && n[0] > 0) {
+                            moments[0].tick = tick;
+                            moments[0].score = n[0];
+                        }
+                        for (int k = 1; k < 3; ++k)
+                            if (n[size_t(k)] > moments[k].score) {
+                                moments[k].score = n[size_t(k)];
+                                moments[k].tick = tick;
+                            }
+                    }
+                    if (trace)
+                        std::fclose(trace);
+                }
+                const vr::DeckFrame *frame = nullptr;
+                for (const auto &m : moments) {
+                    if (!m.tick) {
+                        std::printf("[vr-bench] effects in depth: no %s found: FAIL\n", m.name);
+                        ++failures;
+                        continue;
+                    }
+                    auto g = gameAt(m.tick);
+                    const Canvas first = g->worldCanvas();
+                    if (m.name[0] == 'c')
+                        burstWorld = first;
+                    // Where the burst is: the centre of its class's draws.
+                    const VrLayer want = m.name[0] == 'c'   ? VrLayer::Effect3
+                                         : m.name[0] == 'e' ? VrLayer::Effect2
+                                                            : VrLayer::Effect1;
+                    const int effectClass = int(want) - int(VrLayer::Effect1) + 1;
+                    double cx = 0, cy = 0, count = 0;
+                    for (const auto &d : first.draws())
+                        if (!d.referenceOnly && d.vrLayer == want) {
+                            cx += d.x;
+                            cy += d.y;
+                            ++count;
+                        }
+                    cx /= std::max(count, 1.);
+                    cy /= std::max(count, 1.);
+                    bench.frame(first, false, {seated, 0, 0}, 1.f, false, layout);
+                    frame = &bench.renderer.frame();
+                    const Vec3 at = vr::deckPoint(base, *frame, float(cx), float(cy), 0, false);
+                    for (int step = 0; step <= 2; ++step) {
+                        if (step) {
+                            for (int k = 0; k < 18; ++k)
+                                g->step(input(m.tick + (step - 1) * 18 + k + 1));
+                            g->renderNative(false, false);
+                        }
+                        const Canvas c = g->worldCanvas();
+                        // Lift of every draw in the class, in metres.
+                        std::vector<float> lifts;
+                        for (const auto &d : c.draws())
+                            if (!d.referenceOnly && d.vrLayer == want)
+                                lifts.push_back(
+                                    base.effectReach(effectClass) *
+                                    std::max(d.vrLift, d.vrLiftEnd));
+                        std::sort(lifts.begin(), lifts.end());
+                        const auto pick = [&](double q) {
+                            return lifts.empty() ? 0.f
+                                                 : lifts[size_t(q * double(lifts.size() - 1))];
+                        };
+                        bench.frame(c, false, {seated, 0, 0}, 1.f, false, layout);
+                        const auto &s = bench.renderer.stats();
+                        const std::string tag = std::string("burst-") + m.name + "-t" +
+                                                std::to_string(step * 18);
+                        std::printf("[vr-bench] %s tick %d+%d: %zu draws, lift min %.3f, median "
+                                    "%.3f, 90%% %.3f, max %.3f m; nearest effect %.3f m from the "
+                                    "design eye (near fade %.2f)\n",
+                                    m.name, m.tick, step * 18, lifts.size(), pick(0), pick(.5),
+                                    pick(.9), pick(1), s.nearestEffect, base.nearFade);
+                        const bool behindFade =
+                            s.nearestEffect == 0 || s.nearestEffect >= base.nearFade + .1f - 1.e-4f;
+                        failures += !behindFade;
+                        if (!behindFade)
+                            std::printf("[vr-bench] %s: nearer than the near fade allows: FAIL\n",
+                                        m.name);
+                        bench.dump(tag + "-yaw0");
+                        // Close side view: from the right, level with the burst,
+                        // between the deck and the face.
+                        bench.frame(c, false, {{at.x + 1.1f, at.y, -1.05f}, 90, 0}, .55f, false,
+                                    layout);
+                        bench.dump(tag + "-side", false);
+                        if (step == 0) {
+                            bench.frame(c, false, {{.2f, seated.y, 0}, 0, 0}, 1.f, false, layout);
+                            bench.dump(tag + "-side20cm");
+                        }
+                    }
+                }
             }
 
             // The tunnel crossing the playfield: follow every plane over
@@ -542,6 +698,7 @@ int main(int argc, char **argv) {
                         const auto first = c.draws().size();
                         c.alphaFill({100, 140, 40, 40}, 0x0008, 1.f);
                         c.vrLayerSince(first, VrLayer::Effect3);
+                        c.vrLiftSince(first, .12f / base.effectReach(3));
                     }
                     return c;
                 };
@@ -625,6 +782,7 @@ int main(int argc, char **argv) {
                 probe.depthSince(1, 12.f);
                 probe.beam(60.5f, 160.5f, 60.5f, 160.5f, 0xffff, 2.f, 2.f);
                 probe.vrLayerSince(2, VrLayer::Effect3);
+                probe.vrLiftSince(2, 1.f);
                 probe.beam(180.5f, 160.5f, 180.5f, 160.5f, 0xffff, 2.f, 2.f);
                 probe.depthSince(3, .6f);
                 bench.frame(probe, false, {seated, 0, 0});
@@ -633,9 +791,10 @@ int main(int argc, char **argv) {
                 const auto &frame = bench.renderer.frame();
                 const Vec3 points[4]{vr::deckPoint(base, frame, 120.5f, 60.5f, 0, false),
                                      vr::deckPoint(base, frame, 120.5f, 260.5f, 12.f, false),
-                                     vr::deckPoint(base, frame, 60.5f, 160.5f, 0, false, false, 3),
+                                     vr::deckPoint(base, frame, 60.5f, 160.5f, 0, false, false,
+                                                   base.effectReach(3)),
                                      vr::deckPoint(base, frame, 180.5f, 160.5f, .6f, false)};
-                const char *names[4]{"deck", "far grid depth", "top effect layer",
+                const char *names[4]{"deck", "far grid depth", "nearest effect particle",
                                      "in front (ratio 0.6)"};
                 const Pose pose{seated, 0, 0};
                 const auto lv = eyeView(pose, -Ipd / 2, 1, EyeSize, 0),
@@ -760,7 +919,9 @@ int main(int argc, char **argv) {
             const Canvas panning = game->canvas();
             // The last pass is the whole world again with full-reach beam quads, for
             // the tight-footprint ratio.
-            for (int which = 0; which < 4; ++which) {
+            for (int which = 0; which < 5; ++which) {
+                if (which == 4 && burstWorld.draws().empty())
+                    continue;
                 const float pitch = which == 1 ? 45.f : 0.f;
                 bench.renderer.tightBeams(which != 3);
                 auto p = base;
@@ -771,7 +932,9 @@ int main(int argc, char **argv) {
                 const auto start = SDL_GetTicksNS();
                 const int frames = 40;
                 for (int i = 0; i < frames; ++i) {
-                    if (which != 2)
+                    if (which == 4)
+                        bench.frame(burstWorld, false, {seated, 0, 0}, 1.f, true, layout);
+                    else if (which != 2)
                         bench.frame(world, false, {seated, 0, pitch ? -22.5f : 0.f}, 1.f, true,
                                     layout);
                     else
@@ -782,7 +945,8 @@ int main(int argc, char **argv) {
                 bench.timer.collect(true);
                 const char *what = which < 2    ? "whole world"
                                    : which == 2 ? "panning view (old)"
-                                                : "whole world, full-reach quads";
+                                   : which == 3 ? "whole world, full-reach quads"
+                                                : "craft break-up moment";
                 if (bench.timer.available) {
                     auto median = [](std::vector<double> v) {
                         std::sort(v.begin(), v.end());
