@@ -170,7 +170,10 @@ carry the disparity.
   `prepareFrame` once per XR frame, then `renderEye` for each eye.
 - `prepareFrame` does all shared work: decoration resampling, depth placement, building
   one beam instance buffer and one sprite vertex buffer, one upload each (`glBufferData`
-  orphaning), and the Original raster upload. It never touches game state.
+  orphaning), and the Original raster upload. It never touches game state. The
+  resampled grid and stars go into kept scratch canvases and are read in place of
+  the source's spans, so the canvas is never copied (5.0 to 3.1 ms on the bench,
+  same content hash over 120 frames, all 49 bench images byte-identical).
 - `renderEye` only sets the eye's matrices and draws: one instanced draw per beam run,
   one draw per sprite run, then the phosphor resolve into the eye's framebuffer. No
   readback and no buffer maps. The accumulation targets are shared and sized to the eye.
@@ -198,6 +201,7 @@ carry the disparity.
 | Tunnel through the deck | 2026-11-23 | Mapping at ratio 1: 0.45 mm step, 0.462 m per ratio behind vs 0.474 in front. Planes followed over 300 native ticks: 9 crossings, largest step 9.9 mm against 32 mm elsewhere near the deck. `cross-*` dumps 2 ticks apart | |
 | Disparity in front | 2026-11-23 | Top effect layer (1.38 m): 50.09 px, expected 50.09, +4.01 px crossed against the deck. Glyph at ratio 0.6 (1.13 m): 61.09 px, expected 61.08, +15.01 px crossed | |
 | Pointer | 2026-11-23 | `pointer-menu`, `pointer-pause`, `pointer-behind-effect`: dot under a 12 cm lifted block at 0.50 of its open brightness, beam 6 cm short of the deck at 0.25 | Not yet |
+| Content a frame ahead, Frame | 2026-11-23 `vr-perf` | Forced runs in standby, `--play`, first 10 s window (36 fps, clocks low, so relative only): ahead off render 6.09 + finish 10.93 ms, ahead on 6.41 + 5.13; `gpu_lag` 0.8 to 1.3 ms, `gpu_tail` 0.1 to 0.3 ms. `TU_DEBUG=sysmem` read 4.0 ms per eye against 4.8 in the same booking, one run each, not adopted | Not yet |
 | GPU per eye, whole world | 2026-11-23 | llvmpipe, relative only, busy stage 8 moment: 55,676 beams, 99-112 ms per eye at pitch 0 and 45, against 88-90 ms for the old panning view's 15,521 beams in the same bench (about 1.2x) | |
 
 Run the bench: `grpp_vr_bench <assets> <output dir>` from a `-DGRPP_VR=ON -DBUILD_TESTING=ON`

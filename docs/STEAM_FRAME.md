@@ -159,13 +159,28 @@ render also keeps the game running off-head, and `GRPP_VR_ARGS` in that file
   display time, then `renderEye` per eye. Each finished eye is flushed, there's
   one `glFinish` before both images are released (the Zink hand-over recipe),
   and GPU time comes from timestamp queries read a few frames late.
+- The content for the next frame (`s.draw()`, `source`, `prepareFrame`) is built
+  after both eyes are flushed, while the GPU draws them, so the CPU build and the
+  GPU overlap instead of running back to back. The pointer is still rebuilt every
+  frame from that frame's aim (`refreshPointer`). Game content is one frame older
+  at display; head tracking isn't. `GRPP_VR_PREPARE_AHEAD=0` builds each frame's
+  content in its own frame, as before. Releasing an image before its work is
+  done isn't an option here: SteamVR's GL path through Zink doesn't wait for it
+  (the half-drawn eye in the playbook), so the one wait stays in the frame.
 - Focus: the simulation runs only while the session is `FOCUSED`. Standby
   (`SYNCHRONIZED`, `shouldRender` false) and focus loss freeze it, drop held
   input and stop sound, and the loop keeps polling and ending frames.
 - `[vr-perf]` every 10 s (sfvr's formatter, vendored in `third_party/sfvr`):
   fps, missed refreshes counted from `predictedDisplayTime` steps, the wait in
   `xrWaitFrame`, the app's own time between frames, eye render, the final wait,
-  thread CPU, per-eye CPU, GPU, the display period and the eye size.
+  thread CPU, per-eye CPU, GPU, the display period and the eye size. `cpu=` is
+  sfvr's sum of every stage, `thread` included, so it isn't a frame time; the
+  frame's wall time is wait + app + render + finish. After the eye size:
+  `content`, `build` and `issue` split `render` (the game's canvas, the
+  diorama build and upload, the eyes' GL calls), `ahead` says whether content is
+  prepared a frame ahead, `gpu_lag` is eye 0's flush to the GPU starting it and
+  `gpu_tail` the GPU finishing to the wait returning (GL_TIMESTAMP on the CPU
+  against the queries).
 - The eye renderer is the diorama (`src/vr/diorama_renderer.cpp`, see
   `VR_ARCHITECTURE.md`). Each XR frame the host hands it the game's canvas
   (`source(canvas, original, decorativeOffset)`) after `s.draw()` and before
