@@ -113,9 +113,12 @@ class DioramaRenderer final : public EyeRenderer {
     void tightBeams(bool on) { tightBeams_ = on; }
 
   private:
+    // Five RGBA32F texels in the beam texture.
     struct BeamInstance {
-        float a[3], b[3], tint[4], ramp[4], style[4];
+        float a[4], b[4], tint[4], ramp[4], style[4];
     };
+    static constexpr int BeamsPerRow = 800;
+    void uploadBeams();
     struct SpriteVertex {
         float position[3], uv[2], foreground[4], background[4], uvBounds[4], info[4], step[2];
     };
@@ -174,6 +177,9 @@ class DioramaRenderer final : public EyeRenderer {
     std::array<float, 16> clipPlanes_{};
     Stats stats_;
     bool tightBeams_ = true;
+    unsigned beamTexture_ = 0, beamIndices_ = 0;
+    int beamRows_ = 0;
+    size_t beamQuads_ = 0;
 };
 
 } // namespace grpp::vr

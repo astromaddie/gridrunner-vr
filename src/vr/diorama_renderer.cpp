@@ -120,19 +120,27 @@ void main(){
  outputColor=vec4(encodePremultiplied(rgb,a)*opacity,a*opacity);
  beamCoverage.a=a*opacity;
 })";
-// One instance per beam: both endpoints in stage space, projected per eye and
+// One quad per beam: both endpoints in stage space, projected per eye and
 // expanded into the same screen-space capsule the flat BeamMesh builds. Width is
 // constant in angle (a vector monitor draws every line alike), set from the
 // playfield's angular size so the playfield reads like the flat game.
+// The beams are pulled from a float texture (five texels each) by vertex index,
+// four vertices a quad, rather than drawn as six-vertex instances: tens of
+// thousands of tiny instances cost the tiler more than their pixels.
 const char *beamVertexSource3d = R"(#version 300 es
 precision highp float;
-layout(location=0) in vec3 endA;layout(location=1) in vec3 endB;layout(location=2) in vec4 tint;
-layout(location=3) in vec4 ramp;layout(location=4) in vec4 style;
+uniform highp sampler2D beamData;
+vec3 endA,endB;vec4 tint,ramp,style;
 uniform mat4 viewProjection;uniform mat4 inverseViewProjection;uniform vec2 viewportSize;
 uniform float beamScale;uniform float intensity;uniform vec3 deckNormal;uniform vec4 tightLimits;
 out vec2 strokeLocal;out vec2 strokeBeam;out vec4 strokeTint;out vec4 worldH;
 flat out vec4 strokeRamp;flat out vec4 beamStyle;flat out float clipEnabled;
 void main(){
+ int beam=gl_VertexID>>2,corner=gl_VertexID&3;
+ ivec2 at=ivec2((beam%BEAMS_PER_ROW)*5,beam/BEAMS_PER_ROW);
+ endA=texelFetch(beamData,at,0).xyz;endB=texelFetch(beamData,at+ivec2(1,0),0).xyz;
+ tint=texelFetch(beamData,at+ivec2(2,0),0);ramp=texelFetch(beamData,at+ivec2(3,0),0);
+ style=texelFetch(beamData,at+ivec2(4,0),0);
  vec4 ca=viewProjection*vec4(endA,1.0),cb=viewProjection*vec4(endB,1.0);
  if(ca.w<0.05||cb.w<0.05){gl_Position=vec4(2,2,2,1);return;}
  vec2 pa=(ca.xy/ca.w*0.5+0.5)*viewportSize,pb=(cb.xy/cb.w*0.5+0.5)*viewportSize;
@@ -158,7 +166,6 @@ void main(){
   radius=min(radius,sqrt(r2*.25));
  }
  vec2 d=pb-pa;float len=length(d);vec2 u=len>1.e-6?d/len:vec2(1,0),n=vec2(-u.y,u.x);
- int k=gl_VertexID;int corner=(k==0||k==5)?0:k==1?1:(k==2||k==3)?2:3;
  float lu=(corner==1||corner==2)?len+radius:-radius,lv=corner>=2?radius:-radius;
  vec2 ndc=(pa+u*lu+n*lv)/viewportSize*2.0-1.0;
  gl_Position=vec4(ndc,0,1);
@@ -415,8 +422,12 @@ DioramaRenderer::DioramaRenderer(const Assets &assets, DioramaPlacement placemen
                     p == spritePrograms_[1] ? RadianceEncodingScale : 1.f);
     }
     const auto fragment = beamFragment3d();
-    beamProgram_ = link(beamVertexSource3d, fragment.c_str());
+    std::string beamVertex = beamVertexSource3d;
+    beamVertex.insert(beamVertex.find('\n') + 1,
+                      "#define BEAMS_PER_ROW " + std::to_string(BeamsPerRow) + "\n");
+    beamProgram_ = link(beamVertex.c_str(), fragment.c_str());
     glUseProgram(beamProgram_);
+    glUniform1i(glGetUniformLocation(beamProgram_, "beamData"), 3);
     glUniform4f(glGetUniformLocation(beamProgram_, "phosphorResponse"), PointBoost,
                 IntersectionBoost, MaximumWhitening, RadianceEncodingScale);
     glUniform1i(glGetUniformLocation(beamProgram_, "roundCull"), 1);
@@ -445,14 +456,12 @@ DioramaRenderer::DioramaRenderer(const Assets &assets, DioramaPlacement placemen
                               reinterpret_cast<void *>(offset));
         offset += size_t(sizes[i]) * sizeof(float);
     }
+    // No attributes: the beam shader fetches its beam from beamTexture_ by
+    // vertex index, through a fixed quad index list.
     glGenVertexArrays(1, &beamVao_);
     glGenBuffers(1, &beamBuffer_);
-    glBindVertexArray(beamVao_);
-    glBindBuffer(GL_ARRAY_BUFFER, beamBuffer_);
-    for (unsigned i = 0; i < 5; ++i) {
-        glEnableVertexAttribArray(i);
-        glVertexAttribDivisor(i, 1);
-    }
+    glGenBuffers(1, &beamIndices_);
+    glGenTextures(1, &beamTexture_);
     glGenVertexArrays(1, &resolveVao_);
     glGenVertexArrays(1, &pointerVao_);
     glGenBuffers(1, &pointerBuffer_);
@@ -483,8 +492,9 @@ DioramaRenderer::~DioramaRenderer() {
     glDeleteProgram(beamProgram_);
     glDeleteProgram(resolveProgram_);
     glDeleteProgram(pointerProgram_);
-    const unsigned buffers[]{spriteBuffer_, beamBuffer_, pointerBuffer_};
-    glDeleteBuffers(3, buffers);
+    const unsigned buffers[]{spriteBuffer_, beamBuffer_, pointerBuffer_, beamIndices_};
+    glDeleteBuffers(4, buffers);
+    glDeleteTextures(1, &beamTexture_);
     const unsigned arrays[]{spriteVao_, beamVao_, resolveVao_, pointerVao_};
     glDeleteVertexArrays(4, arrays);
     glDeleteTextures(int(pages_.size()), pages_.data());
@@ -539,9 +549,7 @@ void DioramaRenderer::prepareFrame(double) {
     glBindBuffer(GL_ARRAY_BUFFER, spriteBuffer_);
     glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(sprites_.size() * sizeof(SpriteVertex)),
                  sprites_.empty() ? nullptr : sprites_.data(), GL_STREAM_DRAW);
-    glBindBuffer(GL_ARRAY_BUFFER, beamBuffer_);
-    glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(beams_.size() * sizeof(BeamInstance)),
-                 beams_.empty() ? nullptr : beams_.data(), GL_STREAM_DRAW);
+    uploadBeams();
     buildPointer();
     glBindBuffer(GL_ARRAY_BUFFER, pointerBuffer_);
     glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(pointerVertices_.size() * sizeof(PointerVertex)),
@@ -552,6 +560,50 @@ void DioramaRenderer::prepareFrame(double) {
     const auto end = std::chrono::steady_clock::now();
     stats_.buildMs = std::chrono::duration<float, std::milli>(uploadStart - buildStart).count();
     stats_.uploadMs = std::chrono::duration<float, std::milli>(end - uploadStart).count();
+}
+
+void DioramaRenderer::uploadBeams() {
+    const size_t n = beams_.size();
+    if (!n)
+        return;
+    // Into a stream buffer (orphaned each frame), then copied on the GPU into
+    // the beam texture, five RGBA32F texels per beam, BeamsPerRow to a row.
+    const int rows = int((n + BeamsPerRow - 1) / BeamsPerRow);
+    if (rows > beamRows_) {
+        beamRows_ = std::max(rows, beamRows_ * 2);
+        glBindTexture(GL_TEXTURE_2D, beamTexture_);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32F, BeamsPerRow * 5, beamRows_, 0, GL_RGBA,
+                     GL_FLOAT, nullptr);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    }
+    if (n > beamQuads_) {
+        // Two triangles per quad over its four vertices, 4i + {0 1 2 2 3 0}.
+        beamQuads_ = std::max(n, beamQuads_ * 2);
+        std::vector<uint32_t> indices(beamQuads_ * 6);
+        for (size_t i = 0; i < beamQuads_; ++i) {
+            const uint32_t v = uint32_t(i * 4), quad[6]{v, v + 1, v + 2, v + 2, v + 3, v};
+            std::copy(quad, quad + 6, indices.begin() + ptrdiff_t(i * 6));
+        }
+        glBindVertexArray(beamVao_);
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, beamIndices_);
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER, GLsizeiptr(indices.size() * sizeof(uint32_t)),
+                     indices.data(), GL_STATIC_DRAW);
+        glBindVertexArray(0);
+    }
+    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, beamBuffer_);
+    glBufferData(GL_PIXEL_UNPACK_BUFFER, GLsizeiptr(n * sizeof(BeamInstance)), beams_.data(),
+                 GL_STREAM_DRAW);
+    glBindTexture(GL_TEXTURE_2D, beamTexture_);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    const int full = int(n / BeamsPerRow), rest = int(n % BeamsPerRow);
+    if (full)
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, BeamsPerRow * 5, full, GL_RGBA, GL_FLOAT, nullptr);
+    if (rest)
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, full, rest * 5, 1, GL_RGBA, GL_FLOAT,
+                        reinterpret_cast<void *>(size_t(full) * BeamsPerRow *
+                                                 sizeof(BeamInstance)));
+    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
 }
 
 void DioramaRenderer::refreshPointer() {
@@ -1051,18 +1103,13 @@ void DioramaRenderer::renderEye(int, const EyeView &view) {
             if (program != beamProgram_)
                 glUseProgram(program = beamProgram_);
             glBindVertexArray(beamVao_);
-            glBindBuffer(GL_ARRAY_BUFFER, beamBuffer_);
-            const size_t base = command.first * sizeof(BeamInstance);
-            const int sizes[5]{3, 3, 4, 4, 4};
-            size_t offset = base;
-            for (unsigned i = 0; i < 5; ++i) {
-                glVertexAttribPointer(i, sizes[i], GL_FLOAT, GL_FALSE, sizeof(BeamInstance),
-                                      reinterpret_cast<void *>(offset));
-                offset += size_t(sizes[i]) * sizeof(float);
-            }
+            glActiveTexture(GL_TEXTURE3);
+            glBindTexture(GL_TEXTURE_2D, beamTexture_);
+            glActiveTexture(GL_TEXTURE0);
             glBlendFuncSeparate(GL_ONE, GL_ONE_MINUS_SRC_COLOR, GL_ONE, GL_ONE);
             glDisable(GL_DEPTH_TEST);
-            glDrawArraysInstanced(GL_TRIANGLES, 0, 6, GLsizei(command.count));
+            glDrawElements(GL_TRIANGLES, GLsizei(command.count * 6), GL_UNSIGNED_INT,
+                           reinterpret_cast<void *>(command.first * 6 * sizeof(uint32_t)));
             continue;
         }
         // Lifted sprites leave their depth for the pointer: they're drawn far
