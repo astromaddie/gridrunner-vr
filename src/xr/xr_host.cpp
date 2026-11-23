@@ -197,6 +197,7 @@ class OpenXrHost final : public Host {
     std::string dumpDir_;
     uint64_t dumpFrame_ = 0;
     bool dumped_ = false;
+    bool forceRender_ = false;
 };
 
 XrPath OpenXrHost::path(const char *text) {
@@ -600,6 +601,11 @@ bool OpenXrHost::init(SDL_Window *, std::string &error) {
     sfvr_perf_init(&perf_, 10.0, names, 5);
     dumpDir_ = envOr("GRPP_VR_DUMP_DIR", "");
     dumpFrame_ = uint64_t(std::max(1, std::atoi(envOr("GRPP_VR_DUMP_FRAME", "240"))));
+    // Unattended runs only (armed by a one-shot diag file): render in standby,
+    // with a straight-ahead pose when the runtime locates none.
+    forceRender_ = std::atoi(envOr("GRPP_VR_FORCE_RENDER", "0")) != 0;
+    if (forceRender_)
+        SDL_Log("[openxr] force render on (diagnostic run)");
     if (!createInstance(error) || !createSession(error) || !createSwapchains(error))
         return false;
     if (!createActions())
@@ -866,24 +872,37 @@ bool OpenXrHost::frame(EyeRenderer &renderer, const std::function<void(const Fra
     bool submitted = false;
     float eyeMs[2] = {0, 0};
     double renderMs = 0, finishMs = 0;
-    if (state.shouldRender) {
+    const bool render = state.shouldRender || forceRender_;
+    if (render) {
         XrViewLocateInfo locate{XR_TYPE_VIEW_LOCATE_INFO};
         locate.viewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
         locate.displayTime = state.predictedDisplayTime;
         locate.space = play_;
         XrViewState viewState{XR_TYPE_VIEW_STATE};
         uint32_t count = 2;
-        const bool located =
+        bool located =
             XR_SUCCEEDED(xrLocateViews(session_, &locate, &viewState, 2, &count, views.data())) &&
             count == 2 && (viewState.viewStateFlags & XR_VIEW_STATE_ORIENTATION_VALID_BIT);
+        // Standby gives the couch pose; a forced render uses a fixed straight-ahead one.
+        if (forceRender_ && (!located || !state.shouldRender)) {
+            for (int eye = 0; eye < 2; ++eye) {
+                views[size_t(eye)].pose = {{0, 0, 0, 1}, {eye ? .0345f : -.0345f, 0, 0}};
+                views[size_t(eye)].fov = eye == 0 ? XrFovf{-1.028f, 0.885f, 0.864f, -1.048f}
+                                                  : XrFovf{-0.885f, 1.028f, 0.864f, -1.048f};
+            }
+            located = true;
+        }
         if (located) {
             if (!fovLogged_) {
                 fovLogged_ = true;
                 for (int eye = 0; eye < 2; ++eye) {
                     const auto &f = views[size_t(eye)].fov;
                     const auto &p = views[size_t(eye)].pose.position;
-                    SDL_Log("[openxr] eye %d fov L %.3f R %.3f U %.3f D %.3f rad, at %.4f %.4f %.4f",
-                            eye, f.angleLeft, f.angleRight, f.angleUp, f.angleDown, p.x, p.y, p.z);
+                    const auto &q = views[size_t(eye)].pose.orientation;
+                    SDL_Log("[openxr] eye %d fov L %.3f R %.3f U %.3f D %.3f rad, at %.4f %.4f %.4f, "
+                            "orientation %.3f %.3f %.3f %.3f%s",
+                            eye, f.angleLeft, f.angleRight, f.angleUp, f.angleDown, p.x, p.y, p.z,
+                            q.x, q.y, q.z, q.w, state.shouldRender ? "" : " (forced)");
                     // An inverted or narrow FOV was seen once on a GL compat context;
                     // fall back to the measured Frame FOV if it happens here.
                     if (f.angleLeft >= 0 || f.angleRight <= 0 || f.angleUp <= 0 || f.angleDown >= 0 ||
@@ -934,6 +953,10 @@ bool OpenXrHost::frame(EyeRenderer &renderer, const std::function<void(const Fra
                 glViewport(0, 0, chain.width, chain.height);
                 glDisable(GL_FRAMEBUFFER_SRGB);
                 renderer.renderEye(eye, eyeView);
+                if (frames_ == 0) {
+                    const GLenum glError = glGetError();
+                    SDL_Log("[openxr] eye %d first render: GL error 0x%x", eye, glError);
+                }
                 if (!dumped_ && frames_ + 1 >= dumpFrame_)
                     dumpEye(eye, chain, eyeView.framebuffer);
                 // Zink: flush each finished eye so the GPU starts on it now.
@@ -986,7 +1009,7 @@ bool OpenXrHost::frame(EyeRenderer &renderer, const std::function<void(const Fra
                              lastThreadCpu_ > 0 ? float((thread - lastThreadCpu_) * 1e3) : 0.f};
     lastThreadCpu_ = thread;
     lastFrameEnd_ = now;
-    if (state.shouldRender) {
+    if (render) {
         sfvr_perf_add_frame(&perf_, now, missed, stages, eyeMs, lastGpuMs_);
         ++frames_;
     }
@@ -994,8 +1017,8 @@ bool OpenXrHost::frame(EyeRenderer &renderer, const std::function<void(const Fra
     if (sfvr_perf_poll(&perf_, now, line, sizeof line))
         SDL_Log("%s period=%.2fms eye=%dx%d state=%d%s", line,
                 double(state.predictedDisplayPeriod) * 1e-6, eyes_[0].width, eyes_[0].height,
-                int(state_), state.shouldRender ? "" : " standby");
-    return ended && (submitted || !state.shouldRender);
+                int(state_), state.shouldRender ? "" : (forceRender_ ? " standby forced" : " standby"));
+    return ended && (submitted || !render);
 }
 
 void OpenXrHost::shutdown() {

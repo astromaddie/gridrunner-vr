@@ -114,7 +114,7 @@ follows the shared booking: claim, check nothing else is running, release.
 ```sh
 tools/steam_frame/frame.sh install ~/build/gridrunner-frame/package/GridrunnerVR
 tools/steam_frame/frame.sh run 40          # Steam launch, 40 s, pulls run.log
-tools/steam_frame/frame.sh run 40 240      # same, plus both eyes dumped at frame 240
+tools/steam_frame/frame.sh run 40 240      # forced render off-head, both eyes dumped at frame 240
 ```
 
 `install` copies the package to `~/devkit-game/GridrunnerVR/`, registers it as a
@@ -191,6 +191,39 @@ Index and Touch get fallback bindings with the same actions (Menu on the right
 stick click on Index). Every suggested profile's result, the active profile and
 each action's bound sources are logged.
 
+### Frame evidence (2026-11-23, SteamVR OpenXR 2.19.4, Mesa 27.0.0-devel)
+
+Steam launches of the probe build, headset on the couch:
+
+- Binding: `GL 4.3 (Core Profile) ... zink Vulkan 1.4 (Turnip Adreno 750)`, Xlib/GLX
+  with FBConfig 153 from the drawable (the context query agreed this time), and
+  the runtime accepts GL 4.3 to 4.6. The probe's `#version 300 es` program and the
+  game's own renderer shaders compile and link on it.
+- Swapchain formats offered: `0x8c41 0x8c43 0x81a5 0x81a6 0x8cac`; we use
+  `0x8c43` (`GL_SRGB8_ALPHA8`). Blend modes 1 and 3; we use 1 (opaque).
+- Refresh: the per-app key `steam.app.2575777534.preferredRefreshRate` reads back
+  120, the compositor logs "Preferred refresh rate ... is 120.00Hz", and the FB
+  extension offers 120 with 120 current. Eyes 2160² (recommended 1728²).
+- Bindings: the Frame profile (16 bindings, D-pad included), Index and Touch all
+  return `XR_SUCCESS`, and the action set attaches.
+- Standby (state 3, `shouldRender` false) freezes the game, as it should: 0 host
+  updates over the run.
+- Two-eye gate, from a forced render (`GRPP_VR_FORCE_RENDER=1` in the one-shot
+  `diag.env`, fixed straight-ahead pose, dump at frame 240): the left eye is dark
+  red with the white marker top left, the right eye dark blue with the yellow
+  marker top right, and the grey panel sits at column 1260 in the left eye and 898
+  in the right (2160 wide), with the green pointer dot on it. `glGetError` is 0
+  after each eye.
+
+Not shown yet, because they need the headset on a head (`FOCUSED`): the loop
+holding 120 Hz in `[vr-perf]` (standby throttles `xrWaitFrame` to 10 to 36 fps,
+so those numbers say nothing about cost; GPU time was about 1 ms a frame for the
+probe), the active interaction profile and the bound sources for each action
+(logged on the first focused frame), and physical presses reaching the game.
+
 ## Open
 
+- A worn run of the probe build: `[vr-perf]` at 120 Hz with missed near 0, the
+  `active profile` and `bound` lines, and each control in the table above doing
+  its job in the menus and in play.
 - Beam renderer cost at about 2160² per eye, times two, on the Adreno 750.

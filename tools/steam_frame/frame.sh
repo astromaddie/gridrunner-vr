@@ -68,7 +68,7 @@ install)
     guard
     rsync -a --delete --exclude 'run-stdout.txt' "$package/" "$host:$dir/"
     parms=$(printf '{"gameid":"%s","directory":"%s","force_appid":"","argv":["LAUNCH-STEAM-FRAME.sh"],"env":{},"settings":{"steam_play":"0","compat_tool":"SteamLinuxRuntime_4-arm64"},"lepton_args":""}' "$title" "$dir")
-    remote "~/devkit-utils/steam-client-create-shortcut --parms '$parms'"
+    remote "python3 ~/devkit-utils/steam-client-create-shortcut --parms '$parms'"
     read -r id gameid < <(appid)
     echo "app id $id (game id $gameid)"
     vrcmd=/opt/steamvr/bin/linuxarm64/vrcmd
@@ -91,7 +91,7 @@ run)
     remote "pgrep -f '[d]evkit-game/$title/grpp_enhanced_vr'" && { echo "our previous run is still alive" >&2; exit 1; }
     if [[ -n "$dump" ]]; then
         # One-shot diagnostics: the launcher reads this file and deletes it.
-        remote "mkdir -p ~/$logs/dumps && rm -f ~/$logs/dumps/*.ppm && printf 'export GRPP_VR_DUMP_DIR=%s\nexport GRPP_VR_DUMP_FRAME=%s\n' \"\$HOME/$logs/dumps\" \"$dump\" > ~/$logs/diag.env"
+        remote "mkdir -p ~/$logs/dumps && rm -f ~/$logs/dumps/*.ppm && printf 'export GRPP_VR_FORCE_RENDER=1\nexport GRPP_VR_DUMP_DIR=%s\nexport GRPP_VR_DUMP_FRAME=%s\n' \"\$HOME/$logs/dumps\" \"$dump\" > ~/$logs/diag.env"
         armed=1
     fi
     read -r id gameid < <(appid)

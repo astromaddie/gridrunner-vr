@@ -45,7 +45,8 @@ def main() -> int:
     for path in glob.glob(os.path.join(base, '*', 'config', 'shortcuts.vdf')):
         with open(path, 'rb') as f:
             tree, _ = parse(f.read())
-        for entry in tree.get('shortcuts', {}).values():
+        shortcuts = next((v for k, v in tree.items() if k.lower() == 'shortcuts'), {})
+        for entry in shortcuts.values():
             exe = str(entry.get('Exe', entry.get('exe', '')))
             start = str(entry.get('StartDir', ''))
             if folder in exe or folder in start:
