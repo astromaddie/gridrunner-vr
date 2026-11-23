@@ -100,7 +100,7 @@ class DioramaRenderer final : public EyeRenderer {
 
     struct Stats {
         size_t beams = 0, spriteVertices = 0, commands = 0, depthBeams = 0, forwardBeams = 0,
-               effectDraws = 0;
+               effectDraws = 0, gridDots = 0, gridRamps = 0;
         float nearestBackground = 0, farthestBackground = 0; // metres from the design eye
         float nearestForward = 0;                             // metres from the design eye
         bool pointerShown = false, pointerOnDeck = false;

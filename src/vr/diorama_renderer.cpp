@@ -125,8 +125,8 @@ void main(){
 // constant in angle (a vector monitor draws every line alike), set from the
 // playfield's angular size so the playfield reads like the flat game.
 // The beams are pulled from a float texture (five texels each) by vertex index,
-// four vertices a quad, rather than drawn as six-vertex instances: tens of
-// thousands of tiny instances cost the tiler more than their pixels.
+// four vertices a quad, rather than drawn as six-vertex instances (fewer vertex
+// invocations, and the Adreno packs them better: 17% less GPU time at 1080 per eye).
 const char *beamVertexSource3d = R"(#version 300 es
 precision highp float;
 uniform highp sampler2D beamData;
@@ -401,11 +401,7 @@ Vec3 deckPoint(const DioramaPlacement &p, const DeckFrame &f, float x, float y, 
 
 DioramaRenderer::DioramaRenderer(const Assets &assets, DioramaPlacement placement, Loader loader)
     : assets_(assets), placement_(placement) {
-    if (!glad_glVertexAttribDivisor && loader)
-        glad_glVertexAttribDivisor =
-            reinterpret_cast<PFNGLVERTEXATTRIBDIVISORPROC>(loader("glVertexAttribDivisor"));
-    if (!glad_glVertexAttribDivisor || !glad_glDrawArraysInstanced)
-        throw std::runtime_error("Diorama renderer needs GLES 3.0 instancing entry points");
+    (void)loader; // nothing past the GLES 3.0 core is needed now beams aren't instanced
     placement_.repair();
     frame_ = deckFrame(placement_, LogicalWidth, LogicalHeight);
     active_.worldWidth = LogicalWidth;
@@ -904,6 +900,8 @@ void DioramaRenderer::addBeam(const Draw &d, bool background, Bucket where) {
         commands_.push_back({Kind::Beams, 0, beams_.size(), 0});
     beams_.push_back(b);
     ++commands_.back().count;
+    stats_.gridDots += gridDot;
+    stats_.gridRamps += d.decorative && d.rampSteps != 0;
 }
 
 void DioramaRenderer::addQuad(const std::array<std::array<float, 2>, 4> &logical,

@@ -395,7 +395,8 @@ int main(int argc, char **argv) {
                 bench.frame(world, false, shot.pose, 1.f, false, layout);
                 const auto &s = bench.renderer.stats();
                 std::cout << "[vr-bench] " << shot.name << ": beams " << s.beams << " (glyphs behind "
-                          << s.depthBeams << ", in front " << s.forwardBeams << "), effect draws "
+                          << s.depthBeams << ", in front " << s.forwardBeams << ", grid dots "
+                          << s.gridDots << ", grid ramps " << s.gridRamps << "), effect draws "
                           << s.effectDraws << ", sprite vertices " << s.spriteVertices
                           << ", commands " << s.commands << ", background "
                           << s.nearestBackground << ".." << s.farthestBackground
