@@ -3,6 +3,7 @@
 // locked screen in stage space; grid planes, stars and glyphs arriving from the
 // distance sit behind it at their own depths, and each eye projects the real 3D
 // positions. Draws keep the Enhanced phosphor look per eye.
+#include "grpp/enhanced_artwork.hpp"
 #include "grpp/render.hpp"
 #include "grpp/vr_view.hpp"
 #include <array>
@@ -162,6 +163,7 @@ class DioramaRenderer final : public EyeRenderer {
                  const SpriteVertex &style, Kind kind, unsigned texture, Bucket where,
                  float lift = 0);
     float liftOf(const Draw &d, Bucket where, bool end);
+    Vec3 place(float x, float y, float depth, bool background, bool hud, float lift) const;
     float deckX(float x) const { return active_.originX + active_.scale * x; }
     float deckY(float y) const { return active_.originY + active_.scale * y; }
     void ensureTargets(int width, int height);
@@ -186,6 +188,9 @@ class DioramaRenderer final : public EyeRenderer {
     std::vector<Rgba> rasterPixels_;
     int rasterWidth_ = 0, rasterHeight_ = 0;
     std::array<unsigned, 10> pages_{};
+    // Enhanced artwork, as the flat Enhanced renderer loads it (mipmapped here).
+    std::array<unsigned, EnhancedArtworkCount> artwork_{};
+    std::array<std::array<int, 2>, EnhancedArtworkCount> artworkSize_{};
     unsigned rasterTexture_ = 0;
     unsigned spritePrograms_[2]{}, beamProgram_ = 0, resolveProgram_ = 0;
     unsigned spriteVao_ = 0, spriteBuffer_ = 0, beamVao_ = 0, beamBuffer_ = 0, resolveVao_ = 0;
@@ -194,6 +199,7 @@ class DioramaRenderer final : public EyeRenderer {
     std::array<float, 16> clipPlanes_{};
     Stats stats_;
     bool tightBeams_ = true;
+    bool hudOnRay_ = false; // panels: the HUD plane along the design eye's rays
     unsigned beamTexture_ = 0, beamIndices_ = 0;
     int beamRows_ = 0;
     size_t beamQuads_ = 0;

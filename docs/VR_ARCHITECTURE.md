@@ -88,7 +88,26 @@ follows the craft. Nothing here reads or writes game state; `vr_world_isolation`
 Panels: menus, the frontend, game over and Original's raster are a centred panel at 75% of
 the deck height (x1.5 in Standard, x1.875 in Arse on Fire), with their own grid and stars
 clipped to the panel and coming forward out of it. The pause menu is screen text on the HUD
-plane over the frozen world, and the pointer hits that plane while paused.
+plane over the frozen world, and the pointer hits that plane while paused. On a panel the
+HUD plane's draws sit on the rays from the design eye rather than straight off the deck, so
+from there they land where the flat game draws them. The level select draws its text twice
+(the menu, then the game's screen text); straight off the deck the lifted copy came out 10%
+larger and every line was doubled. The world deck's HUD keeps its anchors at the world's
+edges.
+
+Enhanced artwork: the title logos, the splash, Got You!, level up, sheepie save and the level
+arrow load from the same files as the flat renderer (`loadEnhancedArtwork`), with the same
+UVs, the title's aspect and the mirrored arrow, and replace the source sprites wherever flat
+Enhanced does. They're mipmapped here (flat samples them plain linear): the deck is minified
+two to three times and seen from a moving head, and plain linear minification shimmers as the
+head moves. The cost is softer lettering, about 10% less peak light on the thin white
+"ENHANCED EDITION" strokes. Original still shows its raster.
+
+Flat against VR: `grpp_vr_compare <assets> <output dir>` renders the same moment through the
+flat `GlesRenderer` (720x960) and through the diorama from the design eye at yaw 0 and pitch
+0, with the eye's field set so the flat view's part of the deck is 960 px tall, crops it and
+writes `*-sbs.png` (flat left, VR right) for the splash, the title, a menu, the level select,
+a busy mid-wave moment and a death, and prints light, colour and line width.
 
 Clipping: layers behind the deck are clipped to the four planes through the design eye and
 the edges of what the canvas covers (the world, or a panel), the 3D version of the flat
@@ -215,7 +234,7 @@ given, so an old 0.12 means the craft's particles reach 12 cm.
 | Menus and frontend | Screen space | A centred panel on the deck |
 | Clear colour (flash) | Viewport clear | A fill over the canvas's area |
 | Reference raster (sheet -2, Original) | Nearest texture | Original mode: the RGB565 raster of the panning view, as a panel |
-| Enhanced title artwork | RGBA artwork textures | Not loaded yet: the source sprites show instead |
+| Enhanced artwork (title logos, splash, announcements, level arrow) | RGBA artwork textures, linear | The same textures, mipmapped, wherever flat Enhanced draws them |
 | Desktop cursor | Window overlay | None; the VR pointer replaces it in menus |
 
 The layer tags are set where the source draws (`SourceVisuals::entity` by drawing mode, and
@@ -275,6 +294,7 @@ carry the disparity.
 | Effects in depth | 2026-11-23 `vr-burst-depth` | `burst-*` dumps: a craft break-up, an enemy shatter and an impact ring, side views and eye pairs 18 ticks apart plus a 20 cm head shift. Craft break-up 113 to 139 fragments, lift median 0.24 m, 90% 0.41, max 0.57; shatter fragments 0 to 0.18 m over 36 ticks, still rising; ring crosses 0.03 to 0.20 m. Nearest effect 0.93 m from the eye (near fade 0.5). Particle at full reach (0.8 m): 86.40 px, expected 86.40, +40.32 px crossed. Pointer under a 12 cm effect: dot x0.50, beam x0.25. llvmpipe whole world 57.4/63.0 to 60.2/65.6 ms per eye, with the unchanged panning view moving 55.7 to 59.2 in the same runs (noise). Frame, forced standby run, `--play`: first window 3.14/3.22 ms per eye (3.35 last round), lowest clock 6.88/6.95 (6.95) | Not yet |
 | More in front, no phone edge | 2026-11-23 `vr-more-forward` | Same bench before and after (`seq-*`, `side-near-p00`, `top-p00`, `world-p00-yaw0`). The craft's sequences followed every 3 ticks: death (stage 8) 0 pieces past the old 240x320 view before, 36,668 after (up to 396 a frame, 1104 px past it); exit (stage 1, the stage clear) 0 before, 95,358 after (up to 437 a frame, 1280 px, the margin); warp-in 0 before, 23,492 after. Lift over each sequence, median/90%/max: death 0.12/0.30/0.57 m before, 0.57/0.81/0.90 after; exit 0.18/0.37/0.59 before, 0.67/0.84/0.90; warp-in 0.17/0.32/0.57 before, 0.63/0.83/0.90. The bench's `craft-breakup` moment (12 ticks into the warp-in) median 0.24 to 0.69 m. Shatter 36 ticks in: median 0.11 to 0.29 m, max 0.18 to 0.37; rings median 0.12-0.15 to 0.19-0.23, max 0.20 to 0.27. Nearest effect 0.60 m from the eye (near fade 0.4), its disparity 115.19 px, expected 115.20, +69.10 px crossed. Beams in front at the busy moment 1,804 to 4,294 (all beams 55,676 to 57,714); nearest grid in front 1.24 to 0.67 m, splash stars to 0.44 m. Crossing at ratio 2.5: 0.45 mm step, 0.462 m per ratio behind vs 0.450 in front; 9 crossings in 300 ticks, largest step 9.4 mm against 12.5 mm elsewhere. Pointer under a 12 cm effect still x0.50/x0.25. llvmpipe, one run each, same machine: whole world pitch 0 59.2/64.7 to 62.3/67.4 ms per eye (1.05x/1.04x), pitch 45 66.5/73.6 to 72.8/78.2 (1.09x/1.06x), warp-in moment 40.5/43.4 to 46.4/49.0 (1.15x/1.13x), the panning view 57.1 to 61.7; CPU build 3.70 to 4.02 ms. Frame, forced run, `--play`: the headset was awake and facing away from the deck (both builds' dumps black), so its 0.55/0.53 to 0.58/0.54 ms per eye isn't a content cost; the render thread's CPU build went 4.37 to 5.00 ms (thread 5.0 to 5.6 ms of 8.33) | |
 | Craft cloud, core flies off | 2026-11-23 `vr-craft-burst` | Same bench before and after, `seq-*-top` (45 degrees down from above the seat) and `seq-*-side` (53 degrees from the right): the death's pieces made a sharp V before and a scattered cloud after. Per-frame correlation of a piece's lift with its sideways distance from the craft: death 0.74 to 0.05, exit 0.37 to 0.01, warp-in 0.50 to 0.01. Lift median/90%/max over the sequences: death 0.57/0.81/0.90 to 0.26/0.74/0.90 m, exit 0.67/0.84/0.90 to 0.43/0.79/0.90, warp-in 0.63/0.83/0.90 to 0.21/0.69/0.90. Core lift every 30 ticks of the exit: 25, 37, 41, 43, 44, 45 cm and held at 45 before; 9, 32, 57, 75, 84, 88, 90 and held at 90 after. Nearest effect 0.60 m from the eye. Beam counts and llvmpipe times unchanged (57,714 beams, 59.8/65.4 against 64.0/69.2 ms per eye in one run each) | |
+| Enhanced artwork, flat against VR | 2026-11-23 `vr-enhanced-parity` | `grpp_vr_compare`, flat 720x960 against the design eye, same moment. Light VR/flat: splash x0.98, title x0.97, about menu x0.96, level select x1.20 before the panel HUD fix and x0.95 after; orange menu text 244.8/100.7/4.2 in both. What's left on panels is the stars (far stars fade over the last quarter of their travel in VR) and the mipmapped artwork; the tunnel off changes nothing (x0.96 to x0.97). Line width across one beam: 3.13 px in both, 0.100 degrees. The grid, same lattice: light x1.02. Busy moment and death: VR x0.84 and x1.02, from the whole world (grid from the centred camera, HUD at the world's edges, announcements centred on the world, effects lifted). Play beams and content hash unchanged on the bench (57,714, 7baace1dbbad2100); llvmpipe 59.1/65.2 against 60.8/65.5 ms per eye, one run each. Frame, forced runs, `--play`, same booking, headset awake but facing off the deck: `gpu_eye` 1.26/1.55 before, 1.27/1.56 after | |
 
 Run the bench: `grpp_vr_bench <assets> <output dir>` from a `-DGRPP_VR=ON -DBUILD_TESTING=ON`
 build (needs zlib for the PNG writer). It plays stage 8 to its busiest mid-wave moment,
@@ -295,8 +315,18 @@ checks fail.
   `visuals.cpp` row loop, `text[column]` with `column >= text.size()`). It's in the source
   path, not the VR one, and predates this work.
 
-- Enhanced title artwork textures, and the faint grid-dot aggregation the flat beam path
-  does, aren't in the diorama yet.
+- Faint grid-dot aggregation: not done, on purpose. The flat beam path's merge of faint dots
+  sharing a pixel (`BeamRenderer::draw`) only sees CPU grid dots, and flat Enhanced never
+  makes any: it resamples the grid in mode 12, the GPU Arms and Cell Atlas, which draws every
+  shade dot on its own like the diorama does. At the busy stage 8 moment the flat Enhanced
+  canvas has 0 CPU grid dots. The same lattice on the deck from the design eye against flat
+  (`busy-mid-wave-grid-same`): light x1.02, lit pixels 0.0627 against 0.0616. Merging in VR
+  would cut beams (of 39,768 grid dots, 20,032 are faint and 12,119 share a pixel with
+  another at the Frame's density from the design eye), but it would move VR off the flat
+  picture, and since the planes travel every frame, which dots share a pixel changes every
+  frame, and a sum of faint dots that each round away on their own can make a dot that
+  doesn't. That's a flicker risk I didn't build it to measure. One beam per dotted arm was
+  already tried and was slower on the Adreno (Grid cost below).
 - Grid cost: a busy stage 8 recipe makes 55,676 beams, 45,240 of them single grid dots
   (the dotted planes, 15 shades a lattice arm) and 4,024 ramps. Most are faint, so their
   quads ran out to a halo reach (about 10 to 13 px at 2160) that added nothing: each quad

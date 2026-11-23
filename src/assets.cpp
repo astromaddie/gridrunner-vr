@@ -1,4 +1,5 @@
 #include "grpp/assets.hpp"
+#include "grpp/enhanced_artwork.hpp"
 #include "grpp/numeric.hpp"
 #include "original_tables.hpp"
 #include <algorithm>
@@ -167,5 +168,48 @@ void Assets::makeOrientations(size_t sourceSprite, size_t family) {
             }
         appendGenerated(std::move(image), 116 + family * 8 + size_t(descriptorOrder[step]));
     }
+}
+bool loadEnhancedArtwork(const std::filesystem::path &root, EnhancedArtwork which,
+                         ArtworkImage &image) {
+    constexpr std::array<const char *, EnhancedArtworkCount> files{
+        "enhanced-title.tga", "enhanced-title-aof.tga", "enhanced-splash.tga",
+        "enhanced-got-you.tga", "enhanced-level-up.tga", "enhanced-sheepie-save.tga",
+        "enhanced-level-arrow.tga"};
+    if (which == EnhancedArtwork::None || which == EnhancedArtwork::Count)
+        throw std::invalid_argument("No such Enhanced artwork");
+    const auto path = root / files[size_t(which)];
+    if (!std::filesystem::exists(path))
+        return false;
+    std::ifstream in(path, std::ios::binary);
+    std::array<unsigned char, 18> header{};
+    in.read(reinterpret_cast<char *>(header.data()), header.size());
+    const int w = header[12] | (header[13] << 8), h = header[14] | (header[15] << 8);
+    if (!in || header[1] || header[2] != 2 || header[16] != 32 || header[17] != 0x28 || w < 1 ||
+        h < 1 || w > 4096 || h > 4096)
+        throw std::runtime_error("Invalid Enhanced artwork: " + path.string());
+    in.ignore(header[0]);
+    image.width = w;
+    image.height = h;
+    image.pixels.assign(size_t(w) * h, Rgba{});
+    in.read(reinterpret_cast<char *>(image.pixels.data()),
+            std::streamsize(image.pixels.size() * 4));
+    if (!in)
+        throw std::runtime_error("Truncated Enhanced artwork: " + path.string());
+    for (auto &p : image.pixels) {
+        std::swap(p.r, p.b);
+        p.r = uint8_t((unsigned(p.r) * p.a + 127) / 255);
+        p.g = uint8_t((unsigned(p.g) * p.a + 127) / 255);
+        p.b = uint8_t((unsigned(p.b) * p.a + 127) / 255);
+    }
+    return true;
+}
+EnhancedArtwork enhancedArtworkFor(const Draw &draw, bool arse) {
+    return draw.titleLogo          ? (arse ? EnhancedArtwork::AofTitle : EnhancedArtwork::StandardTitle)
+           : draw.levelSelectArrow ? EnhancedArtwork::LevelArrow
+           : draw.spriteId == 0    ? EnhancedArtwork::Splash
+           : draw.spriteId == 256  ? EnhancedArtwork::GotYou
+           : draw.spriteId == 248  ? EnhancedArtwork::LevelUp
+           : draw.spriteId == 249  ? EnhancedArtwork::SheepieSave
+                                   : EnhancedArtwork::None;
 }
 } // namespace grpp

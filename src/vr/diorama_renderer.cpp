@@ -522,6 +522,27 @@ DioramaRenderer::DioramaRenderer(const Assets &assets, DioramaPlacement placemen
     glGenTextures(1, &depth_);
     glGenFramebuffers(1, &accumulation_);
     reloadPages(assets);
+    // Enhanced artwork, the same files and premultiplied pixels the flat
+    // renderer uses. Mipmapped: the deck is seen from a moving head, and the
+    // flat renderer's plain linear minification would shimmer as it moves.
+    for (size_t i = 0; i < artwork_.size(); ++i) {
+        ArtworkImage image;
+        if (!loadEnhancedArtwork(assets.root(), EnhancedArtwork(i), image))
+            continue;
+        glGenTextures(1, &artwork_[i]);
+        glBindTexture(GL_TEXTURE_2D, artwork_[i]);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, image.width, image.height, 0, GL_RGBA,
+                     GL_UNSIGNED_BYTE, image.pixels.data());
+        glGenerateMipmap(GL_TEXTURE_2D);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+        // The Got You! artwork has crisp pixel faces; flat draws it nearest.
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER,
+                        EnhancedArtwork(i) == EnhancedArtwork::GotYou ? GL_NEAREST : GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        artworkSize_[i] = {image.width, image.height};
+    }
 }
 DioramaRenderer::~DioramaRenderer() {
     for (auto p : spritePrograms_)
@@ -535,6 +556,7 @@ DioramaRenderer::~DioramaRenderer() {
     const unsigned arrays[]{spriteVao_, beamVao_, resolveVao_, pointerVao_};
     glDeleteVertexArrays(4, arrays);
     glDeleteTextures(int(pages_.size()), pages_.data());
+    glDeleteTextures(int(artwork_.size()), artwork_.data());
     const unsigned textures[]{rasterTexture_, radiance_, coverage_, depth_};
     glDeleteTextures(4, textures);
     glDeleteFramebuffers(1, &accumulation_);
@@ -703,6 +725,7 @@ void DioramaRenderer::build(const Canvas &src) {
         clipPlanes_[size_t(i * 4 + 3)] = -dot(n, f.designEye) + slack;
     }
     hudRectCount_ = 0;
+    hudOnRay_ = layout_.worldWidth > 0 && !layout_.world && !layout_.pointerOnHud;
     sourceOriginal_ = original_;
     if (original_) {
         raster_.render(src, assets_);
@@ -784,6 +807,9 @@ void DioramaRenderer::build(const Canvas &src) {
     auto visit = [&](const Draw &d, bool star) {
         if (d.referenceOnly || d.sheet == -4 || d.sheet == -2)
             return;
+        // With the Enhanced title artwork, its legacy credit line goes, as flat.
+        if (d.legacyTitleCredit && artwork_[size_t(EnhancedArtwork::StandardTitle)])
+            return;
         const auto where = bucket(d, star);
         lists_[size_t(where)].push_back({&d, star});
         if (where != Bucket::Hud)
@@ -826,8 +852,15 @@ void DioramaRenderer::build(const Canvas &src) {
     for (size_t g = 0; g < rects.size(); ++g)
         if (rectUsed[g]) {
             const float m = 3 * active_.scale; // a little room around the glyphs
-            const std::array<float, 4> r{rects[g][0] - m, rects[g][1] - m, rects[g][2] + m,
-                                         rects[g][3] + m};
+            std::array<float, 4> r{rects[g][0] - m, rects[g][1] - m, rects[g][2] + m,
+                                   rects[g][3] + m};
+            if (hudOnRay_) {
+                // Where the HUD draws are on its plane (see place()).
+                const float k = 1 - placement_.hudPlane() / placement_.deckDistance,
+                            cx = frame_.logicalWidth * .5f, cy = frame_.logicalHeight * .5f;
+                r = {cx + (r[0] - cx) * k, cy + (r[1] - cy) * k, cx + (r[2] - cx) * k,
+                     cy + (r[3] - cy) * k};
+            }
             std::copy(r.begin(), r.end(), hudRects_.begin() + hudRectCount_ * 4);
             ++hudRectCount_;
         }
@@ -893,6 +926,21 @@ float DioramaRenderer::liftOf(const Draw &d, Bucket where, bool end) {
     return lift;
 }
 
+// On a panel (menus, the frontend), the HUD plane's draws go along the rays
+// from the design eye rather than straight off the deck, so from there they
+// land where the flat game puts them. The frontend draws some text twice, on
+// the panel and again as the game's screen text (the level select's caption
+// and actions), and the two copies have to stay on top of each other. The
+// world deck's HUD keeps its anchors at the world's edges.
+Vec3 DioramaRenderer::place(float x, float y, float depth, bool background, bool hud,
+                            float lift) const {
+    if (!hud || !hudOnRay_)
+        return deckPoint(placement_, frame_, x, y, depth, background, hud, lift);
+    const Vec3 onDeck = deckPoint(placement_, frame_, x, y, 0, false);
+    const float d = placement_.deckDistance;
+    return frame_.designEye + (onDeck - frame_.designEye) * ((d - placement_.hudPlane()) / d);
+}
+
 void DioramaRenderer::addBeam(const Draw &d, bool background, Bucket where) {
     const bool point = d.x == d.endX && d.y == d.endY,
                gridDot = d.decorative && d.patternedBeam && point;
@@ -930,9 +978,9 @@ void DioramaRenderer::addBeam(const Draw &d, bool background, Bucket where) {
     }
     BeamInstance b{};
     const bool layered = background || d.depth > 0;
-    const Vec3 a = deckPoint(placement_, frame_, deckX(d.x), deckY(d.y), d.depth, background, hud,
+    const Vec3 a = place(deckX(d.x), deckY(d.y), d.depth, background, hud,
                              liftA),
-               e = deckPoint(placement_, frame_, deckX(d.endX), deckY(d.endY), d.depth, background,
+               e = place(deckX(d.endX), deckY(d.endY), d.depth, background,
                              hud, liftB);
     b.a[0] = a.x, b.a[1] = a.y, b.a[2] = a.z;
     b.b[0] = e.x, b.b[1] = e.y, b.b[2] = e.z;
@@ -987,7 +1035,7 @@ void DioramaRenderer::addQuad(const std::array<std::array<float, 2>, 4> &logical
         commands_.push_back({kind, texture, sprites_.size(), 0, depth});
     for (int k : {0, 1, 2, 0, 2, 3}) {
         SpriteVertex v = style;
-        const Vec3 p = deckPoint(placement_, frame_, deckX(logical[size_t(k)][0]),
+        const Vec3 p = place(deckX(logical[size_t(k)][0]),
                                  deckY(logical[size_t(k)][1]), 0, false, hud, lift);
         v.position[0] = p.x, v.position[1] = p.y, v.position[2] = p.z;
         v.uv[0] = uv[size_t(k * 2)];
@@ -1026,16 +1074,39 @@ void DioramaRenderer::addSprite(const Draw &source, Bucket where) {
     }
     if (d.sheet < 0 || size_t(d.sheet) >= pages_.size())
         return;
+    // Enhanced artwork replaces the source sprite (Original is the raster and
+    // never gets here). Its UVs are the draw's part of the sprite, as flat.
+    const auto which = enhancedArtworkFor(d, assets_.arse());
+    const unsigned artworkTexture =
+        which == EnhancedArtwork::None ? 0u : artwork_[size_t(which)];
+    const bool mirrorArrow = artworkTexture && d.levelSelectArrow && d.spriteId == 3;
     const auto &page = assets_.page(size_t(d.sheet));
-    const float tw = float(page.width), th = float(page.height);
+    const float tw = float(artworkTexture ? artworkSize_[size_t(which)][0] : page.width),
+                th = float(artworkTexture ? artworkSize_[size_t(which)][1] : page.height);
     if (tw <= 0 || th <= 0)
         return;
-    const float u0 = d.source.x / tw, v0 = d.source.y / th,
-                u1 = (d.source.x + d.source.width) / tw, v1 = (d.source.y + d.source.height) / th;
-    style.uvBounds[0] = u0 + .5f / (tw * 3);
-    style.uvBounds[1] = v0 + .5f / (th * 3);
-    style.uvBounds[2] = u1 - .5f / (tw * 3);
-    style.uvBounds[3] = v1 - .5f / (th * 3);
+    float u0 = d.source.x / tw, v0 = d.source.y / th, u1 = (d.source.x + d.source.width) / tw,
+          v1 = (d.source.y + d.source.height) / th;
+    const float texels = artworkTexture ? 1.f : 3.f; // the pages are prescaled 3x
+    if (artworkTexture) {
+        const auto &s = assets_.sprite(size_t(d.spriteId));
+        u0 = float(d.source.x - s.x) / float(s.width);
+        v0 = float(d.source.y - s.y) / float(s.height);
+        u1 = float(d.source.x + d.source.width - s.x) / float(s.width);
+        v1 = float(d.source.y + d.source.height - s.y) / float(s.height);
+        if (mirrorArrow) {
+            const float left = 1.f - u1;
+            u1 = 1.f - u0;
+            u0 = left;
+        }
+        if (d.titleLogo)
+            d.height = d.width * th / tw;
+    }
+    style.uvBounds[0] = u0 + .5f / (tw * texels);
+    style.uvBounds[1] = v0 + .5f / (th * texels);
+    style.uvBounds[2] = u1 - .5f / (tw * texels);
+    style.uvBounds[3] = v1 - .5f / (th * texels);
+    const unsigned texture = artworkTexture ? artworkTexture : pages_[size_t(d.sheet)];
     const auto fg = colour(d.paint.foreground, d.paint.foreground != 0),
                bg = colour(d.paint.background, d.paint.background != 0);
     std::copy(fg.begin(), fg.end(), style.foreground);
@@ -1052,7 +1123,7 @@ void DioramaRenderer::addSprite(const Draw &source, Bucket where) {
         }
         return q;
     };
-    if (d.silhouette) {
+    if (d.silhouette && !artworkTexture) {
         SpriteVertex glow = style;
         glow.info[0] = 3;
         glow.info[1] = 1;
@@ -1064,8 +1135,12 @@ void DioramaRenderer::addSprite(const Draw &source, Bucket where) {
     }
     style.info[0] = d.paint.keyed ? 1.f : 0.f;
     style.info[1] = d.opacity * (d.silhouette ? .55f : 1.f);
-    addQuad(corners(0), {u0, v0, u1, v0, u1, v1, u0, v1}, style, Kind::Sprites,
-            pages_[size_t(d.sheet)], where, lift);
+    if (mirrorArrow) // the quad's corners swap ends, as flat
+        addQuad(corners(0), {u1, v0, u0, v0, u0, v1, u1, v1}, style, Kind::Sprites, texture, where,
+                lift);
+    else
+        addQuad(corners(0), {u0, v0, u1, v0, u1, v1, u0, v1}, style, Kind::Sprites, texture, where,
+                lift);
     // The craft's core (sprite 111) flies off the playfield whole as the craft
     // leaves: it isn't cut out of the HUD's rectangles, so a centred
     // announcement can't punch a hole in it. It's one small sprite; the text is
