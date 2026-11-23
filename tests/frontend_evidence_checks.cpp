@@ -1,4 +1,5 @@
 #include "frontend_observation.hpp"
+#include <algorithm>
 #include <fstream>
 #include <iostream>
 #include <iterator>
@@ -11,7 +12,9 @@ int main(int argc, char **argv) {
         std::ifstream input(argv[2]);
         if (!input)
             throw std::runtime_error("Missing original frontend evidence");
-        const std::string expected{std::istreambuf_iterator<char>(input), {}};
+        std::string expected{std::istreambuf_iterator<char>(input), {}};
+        // The fixtures are committed with CRLF; Windows text mode strips the CR.
+        expected.erase(std::remove(expected.begin(), expected.end(), '\r'), expected.end());
         if (expected != frontend_check::nativeEvidence(assets))
             throw std::runtime_error("Original frontend observations differ");
         std::cout << "Original menu geometry/hits, 45 rankings, 450 stage records, 900 "

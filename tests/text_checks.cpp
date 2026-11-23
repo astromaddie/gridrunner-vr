@@ -1,4 +1,5 @@
 #include "text_observation.hpp"
+#include <algorithm>
 #include <fstream>
 #include <iostream>
 #include <iterator>
@@ -11,7 +12,9 @@ int main(int argc, char **argv) {
         std::ifstream fixture(argv[2]);
         if (!fixture)
             throw std::runtime_error("Missing original text evidence");
-        const std::string expected{std::istreambuf_iterator<char>(fixture), {}};
+        std::string expected{std::istreambuf_iterator<char>(fixture), {}};
+        // The fixtures are committed with CRLF; Windows text mode strips the CR.
+        expected.erase(std::remove(expected.begin(), expected.end(), '\r'), expected.end());
         if (expected != text_check::nativeObservations(assets))
             throw std::runtime_error("Original text/palette observations differ");
         std::cout << "160 palette frames, all 50 stage tile maps/rasters and two interludes match "
