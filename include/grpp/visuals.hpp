@@ -64,6 +64,10 @@ class SourceVisuals {
     float vectorEnergy_ = 1;
     bool backgroundDrawing_ = false;
     float spriteOffsetX_ = 0, spriteOffsetY_ = 0;
+    // VR only: transformed() tags each fragment with how far it comes forward
+    // (Draw::vrLift) when liftReach_ is set, from its spread past its rest place.
+    float liftReach_ = 0;
+    uint32_t liftKey_ = 0;
     Canvas &canvas_;
     const Assets &assets_;
     PlayerState &player_;

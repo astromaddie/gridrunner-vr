@@ -15,8 +15,10 @@ struct Paint {
 };
 enum class HudAnchor { None, BottomLeft, BottomRight, TopRight, BottomCenter };
 // VR diorama only: which layer a draw belongs to. Gameplay bodies stay on the
-// playfield; effects rise off it in three steps; Screen is screen-space text
-// (announcements) that goes on the HUD plane. The flat renderers ignore it.
+// playfield; effects come forward off it, each in its own size class (small,
+// medium, large), each particle at its own depth (Draw::vrLift); Screen is
+// screen-space text (announcements) that goes on the HUD plane. The flat
+// renderers ignore it.
 enum class VrLayer : uint8_t { Play, Effect1, Effect2, Effect3, Screen };
 struct Draw {
     int sheet = -1;
@@ -47,6 +49,10 @@ struct Draw {
     // depth). 0 means on the playfield plane. The flat renderers ignore it.
     float depth = 0;
     VrLayer vrLayer = VrLayer::Play;
+    // VR diorama only: how far an effect draw comes forward, 0 (on the deck) to 1
+    // (its class's full reach), from presentation data only (its spread from the
+    // burst's origin, its place along a line). Beams carry one per endpoint.
+    float vrLift = 0, vrLiftEnd = 0;
 };
 // Only the noninteractive procedural background is eligible for resampling.
 struct DecorativeGrid {
@@ -156,6 +162,33 @@ class Canvas {
     void vrLayerSince(size_t first, VrLayer layer) {
         for (size_t i = first; i < draws_.size(); ++i)
             draws_[i].vrLayer = layer;
+    }
+    void vrLiftSince(size_t first, float lift, float liftEnd) {
+        for (size_t i = first; i < draws_.size(); ++i) {
+            draws_[i].vrLift = lift;
+            draws_[i].vrLiftEnd = liftEnd;
+        }
+    }
+    void vrLiftSince(size_t first, float lift) { vrLiftSince(first, lift, lift); }
+    // An arc over the line a..b: 0 at both ends, peak halfway, each beam
+    // endpoint (or sprite centre) by where it falls along the line.
+    void vrLiftArcSince(size_t first, float ax, float ay, float bx, float by, float peak) {
+        const float dx = bx - ax, dy = by - ay, length2 = dx * dx + dy * dy;
+        auto arc = [&](float x, float y) {
+            if (length2 < 1.e-6f)
+                return 0.f;
+            float t = ((x - ax) * dx + (y - ay) * dy) / length2;
+            t = t < 0 ? 0 : t > 1 ? 1 : t;
+            return 4 * peak * t * (1 - t);
+        };
+        for (size_t i = first; i < draws_.size(); ++i) {
+            auto &d = draws_[i];
+            if (d.sheet == -3) {
+                d.vrLift = arc(d.x, d.y);
+                d.vrLiftEnd = arc(d.endX, d.endY);
+            } else
+                d.vrLift = d.vrLiftEnd = arc(d.x + d.width * .5f, d.y + d.height * .5f);
+        }
     }
     void depthSince(size_t first, float depth) {
         for (size_t i = first; i < draws_.size(); ++i)

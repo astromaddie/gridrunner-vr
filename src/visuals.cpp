@@ -3,6 +3,7 @@
 #include "original_tables.hpp"
 #include "original_visuals.hpp"
 #include <algorithm>
+#include <cmath>
 #include <stdexcept>
 
 namespace grpp {
@@ -27,6 +28,26 @@ uint16_t advanceFrameClear(int &flashTicks, uint32_t &clearColor) {
     const uint16_t byte = packOriginalColor(clearColor) & 255u;
     return uint16_t(byte | (byte << 8));
 }
+namespace {
+// VR only (docs/VR_ARCHITECTURE.md, "Effects in depth"): how far a particle comes
+// forward, 0..1 of its class's reach, from how far it has spread from where it
+// started (logical px). Rises from 0 at the origin and eases toward 1; a fixed
+// per-particle share (from a hash of its place in the burst, never a random
+// stream) gives the burst volume and stays the same every frame.
+float burstLift(float spread, float reach, uint32_t key) {
+    if (spread <= 0 || reach <= 0)
+        return 0;
+    key ^= key >> 16;
+    key *= 0x7feb352du;
+    key ^= key >> 15;
+    key *= 0x846ca68bu;
+    key ^= key >> 16;
+    const float share = .55f + .45f * float(key & 1023u) / 1023.f;
+    return (1.f - std::exp(-spread / reach)) * share;
+}
+// Spread (logical px) at which a class is 63% of the way to its full reach.
+constexpr float ShatterReach = 24, RewardReach = 32, CraftReach = 150, RingReach = 64;
+} // namespace
 namespace {
 int mag(int x) { return x < 0 ? sub32(0, x) : x; }
 } // namespace
@@ -278,6 +299,7 @@ void SourceVisuals::transformed(Entity &e, bool world, bool fixed) {
             colY = add32(colY, mul32(t.axisYY, e.scale));
             int dx = baseX + x + asr32(add32(colX, jitterX), 16) + offsetX_,
                 dy = baseY + y + asr32(add32(colY, jitterY), 16) + offsetY_;
+            const int restX = dx - baseX - offsetX_, restY = dy - baseY - offsetY_;
             int sx = s.x + x, sy = s.y + y, w = std::min(t.tileWidth, s.width - x),
                 h = std::min(t.tileHeight, s.height - y);
             if (dx < 0) {
@@ -296,6 +318,20 @@ void SourceVisuals::transformed(Entity &e, bool world, bool fixed) {
                 canvas_.image(s.sheet, {sx, sy, w, h}, float(dx), float(dy), float(w), float(h));
                 canvas_.identifySpriteLast(e.sprite);
                 canvas_.markFragment();
+                if (liftReach_ > 0) {
+                    // Spread: the tile's distance from the sprite's centre now,
+                    // past its distance at rest (unclipped tile centres).
+                    const float tw = float(std::min(t.tileWidth, s.width - x)) * .5f,
+                                th = float(std::min(t.tileHeight, s.height - y)) * .5f,
+                                hx = float(s.width) * .5f, hy = float(s.height) * .5f;
+                    const float nowX = float(restX) + tw - hx, nowY = float(restY) + th - hy,
+                                atX = float(x) + tw - hx, atY = float(y) + th - hy;
+                    const float spread = std::sqrt(nowX * nowX + nowY * nowY) -
+                                         std::sqrt(atX * atX + atY * atY);
+                    canvas_.vrLiftSince(canvas_.draws().size() - 1,
+                                        burstLift(spread, liftReach_,
+                                                  liftKey_ * 7919u + uint32_t(x * 131 + y)));
+                }
                 const int px = world ? sub32(e.x, player_.worldX) : e.x,
                           py = world ? sub32(e.y, player_.worldY) : e.y;
                 canvas_.subpixelLast((fixed ? 0.f : float(uint32_t(px) & 65535u) / 65536.f) +
@@ -417,7 +453,10 @@ void SourceVisuals::entity(Entity &e) {
         break;
     }
     case 1:
+        liftReach_ = ShatterReach;
+        liftKey_ = 1;
         transformed(e, true, false);
+        liftReach_ = 0;
         break;
     case 2:
         sprite(e.sprite, pixel(sub32(e.x, player_.worldX)), pixel(sub32(e.y, player_.worldY)));
@@ -486,7 +525,10 @@ void SourceVisuals::entity(Entity &e) {
                 for (int side = 0; side < 8; ++side)
                     if (profile[20] & (1u << side)) {
                         int a = side < 4 ? x : y, b = side < 4 ? y : x;
+                        const auto first = canvas_.draws().size();
                         cross(px + ((side & 1) ? -a : a), py + ((side & 2) ? -b : b), c);
+                        canvas_.vrLiftSince(first, burstLift(float(std::abs(radius)), RewardReach,
+                                                             uint32_t((i * 16 + j) * 8 + side)));
                     }
             }
             scale = asr32(mul32(scale, int(profile[18])), 8);
@@ -509,8 +551,15 @@ void SourceVisuals::entity(Entity &e) {
         glyphTrail(e, 8);
         break;
     case 9:
+        liftReach_ = CraftReach;
         if (player_.transitionTicks < 0) {
-            sprite(111, pixel(e.x), pixel(e.y), packOriginalColor(color(10)));
+            {
+                // The core rises a little as the craft comes apart.
+                const auto first = canvas_.draws().size();
+                sprite(111, pixel(e.x), pixel(e.y), packOriginalColor(color(10)));
+                canvas_.vrLiftSince(first,
+                                    .3f * (1.f - std::exp(float(player_.transitionTicks) / 12.f)));
+            }
             const int x = e.x, y = e.y;
             for (int i = 1; i < 8; ++i) {
                 e.scale = mul32(mul32(player_.transitionTicks, i), -1024);
@@ -525,6 +574,7 @@ void SourceVisuals::entity(Entity &e) {
                 t.jitterX = canvas_.width();
                 t.axisYY = 32;
                 t.pivotX = t.pivotY = 0;
+                liftKey_ = uint32_t(i);
                 transformed(e, false, false);
             }
             e.x = x;
@@ -538,12 +588,14 @@ void SourceVisuals::entity(Entity &e) {
                     e.transform.axisXX = pass ? i * -32 : i * 16;
                     e.transform.axisYY = pass ? i * -16 : i * 8;
                     e.transform.axisYX = pass ? -(i * 8 - 24) : (i - 3) * 32;
+                    liftKey_ = uint32_t(pass * 8 + i);
                     transformed(e, false, false);
                 }
             ++e.historyCursor;
             e.y = add32(e.y, e.vy);
             e.vy = add32(e.vy, 32768);
         }
+        liftReach_ = 0;
         break;
     case 10: {
         int animation = frame_ & 7;
@@ -577,9 +629,13 @@ void SourceVisuals::entity(Entity &e) {
         const auto c =
             packOriginalColor(cycleColor(original::cycles.at(size_t(e.colorCycle)), e.colorPhase));
         int x = pixel(sub32(e.x, player_.worldX)), y = pixel(sub32(e.y, player_.worldY));
-        for (int i = 0; i < 1024; i += 16)
+        const float ringLift = float(std::abs(asr32(e.scale, 8)));
+        for (int i = 0; i < 1024; i += 16) {
+            const auto first = canvas_.draws().size();
             cross(x + asr32(mul32(asr32(e.scale, 8), sine[size_t(i)]), 16),
                   y + asr32(mul32(asr32(e.scale, 8), sine[size_t((i + 256) & 1023)]), 16), c);
+            canvas_.vrLiftSince(first, burstLift(ringLift, RingReach, uint32_t(i)));
+        }
         break;
     }
     case 13:
@@ -600,11 +656,14 @@ void SourceVisuals::entity(Entity &e) {
             int radius = asr32(e.scale, 8), angle = 0;
             for (int ring = 0; ring < 4; ++ring) {
                 for (int i = 0; i < 64; ++i) {
+                    const auto first = canvas_.draws().size();
                     cross(pixel(sub32(e.x, player_.worldX)) +
                               asr32(mul32(radius, sine[uint32_t(angle) & 1023u]), 16),
                           pixel(sub32(e.y, player_.worldY)) +
                               asr32(mul32(radius, sine[(uint32_t(angle) + 256) & 1023u]), 16),
                           c);
+                    canvas_.vrLiftSince(first, burstLift(float(std::abs(radius)), RingReach,
+                                                         uint32_t(ring * 64 + i)));
                     angle += 16;
                 }
                 radius += 8;

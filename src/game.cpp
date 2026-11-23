@@ -262,8 +262,14 @@ void Game::hud(SourceVisuals &v, const ChainFrame &f) {
             --player_.beamMode;
         }
     }
-    // The sheepiezapper's lightning and target spark: a world effect for VR.
+    // The sheepiezapper's lightning and target spark: a world effect for VR,
+    // the bolt arcing out toward you between the craft and its target.
     canvas_.vrLayerSince(zapFirst, VrLayer::Effect3);
+    if (canvas_.draws().size() > zapFirst) {
+        const auto &craft = pool_.at(89);
+        canvas_.vrLiftArcSince(zapFirst, craft.x / 65536.f, sub32(craft.y, 0x80000) / 65536.f,
+                               beamX_ / 65536.f, beamY_ / 65536.f, .5f);
+    }
     const auto screenFirst = canvas_.draws().size();
     if (player_.reverseTransition && player_.transitionTicks < 0)
         v.sprite(248, canvas_.width() / 2, canvas_.height() + 20 + player_.transitionTicks * 4);

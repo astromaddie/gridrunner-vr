@@ -20,12 +20,16 @@ struct DioramaPlacement {
     float deckDepthScale = .3f; // deck_depth_scale: 1 = true perspective, smaller flattens
     float deckPitch = 0;        // deck_pitch: 0 upright, tilts the top away like a table
     float tunnelForward = 1;    // deck_tunnel_forward: 0..1 of the way from deck to near fade
-    float effectLift = .12f;    // deck_effect_lift: metres the top effect layer rises
+    float effectForward = .7f;  // deck_effect_forward: metres the largest effects reach
+    float effectMedium = .55f;  // deck_effect_medium: shatters and rewards, share of that
+    float effectSmall = .3f;    // deck_effect_small: impact rings, share of that
     float nearFade = .5f;       // deck_near_fade: forward content is gone by this distance
-    float hudLift = .03f;       // HUD plane in front of the playfield (at least)
+    float hudLift = .14f;       // HUD plane in front of the playfield
     float backgroundGap = .05f; // grid and stars this far behind the playfield, away from it
-    // The HUD always sits 2 cm in front of the top effect layer.
-    float hudPlane() const { return hudLift > effectLift + .02f ? hudLift : effectLift + .02f; }
+    float hudPlane() const { return hudLift; }
+    // Metres a draw of this effect class comes forward at its full share (lift 1).
+    // Class 3 is the largest (the craft), 2 medium, 1 small; 0 is the deck.
+    float effectReach(int effectClass) const;
     void applyEnvironment();    // GRPP_VR_DECK_DISTANCE, _DECK_HEIGHT, _DECK_WIDTH, ...
     void repair();              // clamps every key into its valid range
 };
@@ -59,10 +63,10 @@ struct DeckFrame {
 };
 DeckFrame deckFrame(const DioramaPlacement &, int logicalWidth, int logicalHeight);
 // Stage position of a deck logical point at a draw depth ratio (0 or 1 =
-// playfield, above 1 behind it, between 0 and 1 in front of it). lift 1..3 is an
-// effect layer off the playfield.
+// playfield, above 1 behind it, between 0 and 1 in front of it). lift is metres
+// off the playfield along its normal (effects).
 Vec3 deckPoint(const DioramaPlacement &, const DeckFrame &, float x, float y, float depth,
-               bool background, bool hud = false, int lift = 0);
+               bool background, bool hud = false, float lift = 0);
 // Distance from the design eye of a layer in front of the playfield (ratio < 1),
 // and how much of it still shows there (1 on the deck, 0 at the near fade).
 float forwardDistance(const DioramaPlacement &, float ratio);
@@ -103,6 +107,7 @@ class DioramaRenderer final : public EyeRenderer {
                effectDraws = 0, gridDots = 0, gridRamps = 0;
         float nearestBackground = 0, farthestBackground = 0; // metres from the design eye
         float nearestForward = 0;                             // metres from the design eye
+        float nearestEffect = 0;                              // metres from the design eye
         bool pointerShown = false, pointerOnDeck = false;
         float buildMs = 0, uploadMs = 0; // CPU: resampling and placement, then the uploads
     };
@@ -127,7 +132,10 @@ class DioramaRenderer final : public EyeRenderer {
         Kind kind;
         unsigned texture;
         size_t first, count;
-        bool depth = false; // writes the eye's depth (lifted sprites), for the pointer
+        // The eye's depth, for the pointer and for effects in depth: 0 none,
+        // 1 written always (the HUD), 2 tested and written (effect sprites),
+        // 3 tested only (effect beams, which are light).
+        int depth = 0;
     };
     struct PointerVertex {
         float position[3], other[3], info[4]; // info: kind (0 beam, 1 dot), side, u, v
@@ -144,7 +152,9 @@ class DioramaRenderer final : public EyeRenderer {
     void addBeam(const Draw &d, bool background, Bucket where);
     void addSprite(const Draw &d, Bucket where);
     void addQuad(const std::array<std::array<float, 2>, 4> &logical, const std::array<float, 8> &uv,
-                 const SpriteVertex &style, Kind kind, unsigned texture, Bucket where);
+                 const SpriteVertex &style, Kind kind, unsigned texture, Bucket where,
+                 float lift = 0);
+    float liftOf(const Draw &d, Bucket where, bool end);
     float deckX(float x) const { return active_.originX + active_.scale * x; }
     float deckY(float y) const { return active_.originY + active_.scale * y; }
     void ensureTargets(int width, int height);
