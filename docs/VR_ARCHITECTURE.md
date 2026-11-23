@@ -40,19 +40,32 @@ ratio r lands at
 So from the design eye the picture is exactly the flat game, and each eye sees real 3D
 positions.
 
-- Behind (r > 1): `distance = deck_distance * (1 + deck_depth_scale * (r - 1)) + gap`.
-  `deck_depth_scale` 1 is true perspective (the far grid at 12x the deck distance); the
-  default 0.3 puts it about 5 m behind the deck. The 5 cm gap keeps the grid off the deck;
+- Behind (r > c): `distance = deck_distance * (1 + deck_depth_scale * (r - c)) + gap`,
+  where c is the ratio at which a layer crosses the deck: 1 for glyphs, which land on the
+  playfield, and 2.5 (`BackgroundCrossRatio`, game depth 1280) for the grid and stars with
+  the tunnel on (1 with it off). `deck_depth_scale` 1 is true perspective; the default 0.3
+  puts the far grid about 4.3 m behind the deck. The 5 cm gap keeps the grid off the deck;
   with the tunnel on it closes over the last half plane (smoothstep), so planes come through
   the deck without a jump or a kink.
-- In front (0 < r < 1), with `deck_tunnel_forward` above 0: `forwardDistance(r)`. A plane
-  crosses the deck at the speed it had behind it (deck_distance * deck_depth_scale per unit
-  of r), then speeds up along a quadratic to reach the end of the run at r = 0.25 (game
-  depth 128), `deck_tunnel_forward` of the way from the deck to `deck_near_fade`. Its
+- In front (0 < r < c), with `deck_tunnel_forward` above 0: `forwardDistance(r, c)`. A
+  plane crosses the deck at the speed it had behind it (deck_distance * deck_depth_scale per
+  unit of r), then speeds up along a quadratic to reach the end of the run at r = 0.25
+  (game depth 128), `deck_tunnel_forward` of the way from the deck to `deck_near_fade`. Its
   brightness fades out over the last 30 cm before that, so nothing reaches the face. The
   lattice keeps the game's own 1/z spread, so planes open out around you as they pass.
+  Crossing at 2.5 rather than 1 puts two to three planes of each grid layer in front of the
+  deck at once instead of one at most (planes are 512 apart in game depth, so only one fits
+  between 512 and 128). From the design eye the picture is unchanged; only distances move.
+- In front, a plane is drawn a canvas beyond each edge, where behind it was clipped to
+  them. The part past the edge fades in over the first half plane in front (none of it at
+  the crossing, where the clip was) and fades out linearly toward the end of that margin,
+  so neither boundary pops as the lattice opens out.
+- The third grid layer moves only with the stage advance (still in play, rushing through
+  at a stage clear). It takes the same path as the others: in play its planes in front
+  hold still, as they do behind, and at a stage clear they fly through with the rest. No
+  motion is added to it.
 - Effects come forward off the deck along its normal, each particle at its own depth
-  (see "Effects in depth" below). The largest reach `deck_effect_forward` (0.7 m).
+  (see "Effects in depth" below). The largest reach `deck_effect_forward` (0.9 m).
 - HUD: 14 cm in front of the deck (where it sat before effects had depth). Effects nearer
   than it are kept out of its rectangles as each eye sees them.
 
@@ -61,8 +74,14 @@ of the player and both random generators, with a camera fixed at the centred pan
 draws land at their world positions and the source's projection centres (glyphs arriving
 from depth, spawner stars, the grid's vanishing point) sit at the world's centre, where a
 centred pan puts them. The few draws the source makes in screen space are placed from the
-real camera: the craft and its followers at camera + x, its death and warp-in translated by
-the camera, announcements centred. The HUD goes to the world's edges by anchor. The grid
+real camera: the craft and its followers at camera + x, its death, exit and warp-in
+translated by the camera, announcements centred. The source clips its sprites, fragments
+and crosses to the canvas it draws on, and draws the craft's sequences on a phone-sized
+canvas, so in the world view they used to stop dead at the old 240x320 window. The world
+view now gives `SourceVisuals` a clip margin (presentation only; the flat paths keep 0):
+a world's size past the world's edges, and twice that around the craft's own canvas, so
+the pieces fly on across the whole deck and past it until the sequence ends. Play draws
+past the deck are still clipped to the deck by the diorama; effects aren't. The HUD goes to the world's edges by anchor. The grid
 recipe is evaluated over the whole world from the centred camera, so its parallax no longer
 follows the craft. Nothing here reads or writes game state; `vr_world_isolation` checks it.
 
@@ -100,16 +119,18 @@ state or a random stream for it; `vr_world_isolation` still passes.
   deck where the body was and flies out toward you as it spreads. Share is 0.55 to 1 from
   a hash of the particle's place in the burst (tile, ring index, copy), fixed for its
   life, which gives the burst volume without any frame-to-frame jitter.
-- Reach in px (63% of the way): shatter 24, craft 150 (its copies spread fast and far, so
-  it keeps coming over its whole 1.5 s), rings 64, rewards 32. The craft's core sprite
-  rises to 0.3 of its reach over the first dozen frames.
+- Reach in px (63% of the way): shatter 8, craft 40, rings 24, rewards 12, so a burst is
+  clearly off the deck within its first few frames and the craft's pieces spend most of
+  their flight past half a metre. Share is 0.6 to 1. The craft's core sprite rises to 0.5
+  of its reach over the first half dozen frames.
 - The sheepiezapper's bolt arcs toward you: each beam endpoint at 4t(1 - t) * 0.5 by its
   place t along the line from the craft to the target, so both ends stay on the deck and
   the middle comes out 35 cm. The target spark sits at its end, on the deck.
-- Classes and reach in metres at the defaults: large (the craft, the bolt) 0.70, medium
-  (shatters, rewards) 0.70 * 0.55 = 0.385, small (rings, companion burst) 0.70 * 0.3 =
-  0.21. `deck_effect_forward` is capped at `deck_distance - deck_near_fade - 0.1`, so
-  effects always stay 10 cm behind the near fade (0.8 m from the eye at the defaults).
+- Classes and reach in metres at the defaults: large (the craft, the bolt) 0.90, medium
+  (shatters, rewards) 0.90 * 0.55 = 0.495, small (rings, companion burst) 0.90 * 0.3 =
+  0.27. `deck_effect_forward` is capped at `deck_distance - deck_near_fade - 0.1`, so
+  effects always stay at least 10 cm behind the near fade (0.6 m from the eye at the
+  defaults, 20 cm behind it).
 
 The HUD stays where it was and readable: effect fragments nearer than the HUD plane are
 discarded inside the HUD's rectangles as each eye sees them (the rule forward lines
@@ -160,10 +181,10 @@ overrides. `DioramaPlacement::applyEnvironment` reads them; `repair` clamps them
 | `deck_depth_scale` | `GRPP_VR_DECK_DEPTH_SCALE` | 0.3 | 0.02-2 | How far back the layers go; 1 is true perspective |
 | `deck_pitch` | `GRPP_VR_DECK_PITCH` | 0 deg | 0-80 | 0 upright; tilts the top away like a table |
 | `deck_tunnel_forward` | `GRPP_VR_DECK_TUNNEL_FORWARD` | 1 | 0-1 | How far the tunnel comes toward you: 0 stops it at the deck, 1 runs it to the near fade |
-| `deck_effect_forward` | `GRPP_VR_DECK_EFFECT_FORWARD` | 0.7 m | 0-1, and 10 cm behind the near fade | How far the largest effects (the craft breaking up, the bolt) come toward you at full spread |
+| `deck_effect_forward` | `GRPP_VR_DECK_EFFECT_FORWARD` | 0.9 m | 0-1, and 10 cm behind the near fade | How far the largest effects (the craft breaking up, the bolt) come toward you at full spread |
 | `deck_effect_medium` | `GRPP_VR_DECK_EFFECT_MEDIUM` | 0.55 | 0-1 | Shatters and reward bursts, as a share of `deck_effect_forward` |
 | `deck_effect_small` | `GRPP_VR_DECK_EFFECT_SMALL` | 0.3 | 0-1 | Impact rings and the companion burst, as a share of `deck_effect_forward` |
-| `deck_near_fade` | `GRPP_VR_DECK_NEAR_FADE` | 0.5 m | 0.3-1.5 | Nothing in front of the deck is left by this distance from the eye |
+| `deck_near_fade` | `GRPP_VR_DECK_NEAR_FADE` | 0.4 m | 0.3-1.5 | Nothing in front of the deck is left by this distance from the eye |
 
 The HUD lift (14 cm) and the background gap (5 cm) are constants in `DioramaPlacement`,
 not keys. The old `deck_effect_lift` (`GRPP_VR_DECK_EFFECT_LIFT`, the top of three flat
@@ -174,14 +195,14 @@ given, so an old 0.12 means the craft's particles reach 12 cm.
 
 | Draw kind | Flat rule | VR rule |
 | --- | --- | --- |
-| Grid planes (`decorative` beams and ramps, sheet -3) | Screen-space beams, GPU atlas (mode 12) | Regenerated with CPU ramps (compact 3), over the whole world from the centred camera; each plane at its own depth behind the deck, then on through it to game depth 128 (`nearestDepth`), drawn a canvas beyond each edge (`forwardMargin`) once in front |
+| Grid planes (`decorative` beams and ramps, sheet -3) | Screen-space beams, GPU atlas (mode 12) | Regenerated with CPU ramps (compact 3), over the whole world from the centred camera; each plane at its own depth behind the deck, through it at game depth 1280 (`forwardFrom`) and on to 128 (`nearestDepth`), drawn a canvas beyond each edge (`forwardMargin`) once in front |
 | GPU grid marker (sheet -4) | Atlas draw | Not used; compact 3 replaces it |
-| Stars (star span, sheet -3, splash) | Screen-space dots | At `12 z / 2^24` (the game projects by 1/z, so z is the true depth); behind, through and in front of the panel; kept a canvas beyond each edge |
+| Stars (star span, sheet -3, splash) | Screen-space dots | At `12 z / 2^24` (the game projects by 1/z, so z is the true depth); behind, through the panel at ratio 2.5 like the grid, and in front of it; kept a canvas beyond each edge |
 | Glyphs from depth (`glyphTrail`, sheet -3, `depth` > 0): arriving waves, the warp-in, score and reward glyphs | Projected dots | At `scale / 4096`: behind when above 1, in front when below (score glyphs start near you and fly away into the tunnel) |
 | Ship (drawing 0), primary shots (2), secondary shots (15), pickups and heads (3), bodies (6), enemy shots and chain shots (10), companion (13), spawner stars (11), world grid cells and lasers | Screen-space sprites and beams | On the deck: one gameplay plane, so hits read right |
 | Impact rings (drawing 12: hit enemies, destroyed pods), companion burst (13 at scale >= 1) | As above | Small effects (`VrLayer::Effect1`), each cross at its own depth by radius |
 | Shattered enemies (drawing 1), reward bursts (5, no constructor in this source yet) | As above | Medium effects, each fragment or cross by its spread |
-| The craft breaking up or leaving at a stage clear (drawing 9), the sheepiezapper lightning and target spark (HUD pass) | As above | Large effects: fragments by spread, the bolt in an arc |
+| The craft breaking up, leaving at a stage clear or warping in (drawing 9), the sheepiezapper lightning and target spark (HUD pass) | As above | Large effects: fragments by spread, the bolt in an arc; drawing 9 no longer stops at the old view's edges |
 | Death and revival announcements (drawing 16), stage intro text, the warp-out sprite | Screen space | Screen text (`VrLayer::Screen`): centred on the deck, on the HUD plane |
 | HUD (`hudAnchor` set) | Screen anchors | At the world deck's edges by anchor, on the HUD plane, unclipped, world-locked |
 | Pause menu, game over prompt | Centred overlay | Screen text on the HUD plane over the frozen world |
@@ -246,6 +267,7 @@ carry the disparity.
 | GPU per eye, whole world | 2026-11-23 | llvmpipe, relative only, busy stage 8 moment: 55,676 beams, 99-112 ms per eye at pitch 0 and 45, against 88-90 ms for the old panning view's 15,521 beams in the same bench (about 1.2x) | |
 | Tight beam footprints, beams by vertex index | 2026-11-23 `vr-gpu-grid` | llvmpipe: whole world 96.0/99.7 to 56.2/60.1 ms per eye, panning view 80.8/84.0 to 50.1/52.3. Frame, forced standby runs, `--play`: first window 4.78 to 3.35 ms per eye, lowest clock 8.45 to 6.95. All 49 dumps against the previous round: worst pixel 30 at one clip edge, then 6, mean under 0.00003 a channel; frame to frame change of the faint far dots the same to four decimals | Not yet |
 | Effects in depth | 2026-11-23 `vr-burst-depth` | `burst-*` dumps: a craft break-up, an enemy shatter and an impact ring, side views and eye pairs 18 ticks apart plus a 20 cm head shift. Craft break-up 113 to 139 fragments, lift median 0.24 m, 90% 0.41, max 0.57; shatter fragments 0 to 0.18 m over 36 ticks, still rising; ring crosses 0.03 to 0.20 m. Nearest effect 0.93 m from the eye (near fade 0.5). Particle at full reach (0.8 m): 86.40 px, expected 86.40, +40.32 px crossed. Pointer under a 12 cm effect: dot x0.50, beam x0.25. llvmpipe whole world 57.4/63.0 to 60.2/65.6 ms per eye, with the unchanged panning view moving 55.7 to 59.2 in the same runs (noise). Frame, forced standby run, `--play`: first window 3.14/3.22 ms per eye (3.35 last round), lowest clock 6.88/6.95 (6.95) | Not yet |
+| More in front, no phone edge | 2026-11-23 `vr-more-forward` | Same bench before and after (`seq-*`, `side-near-p00`, `top-p00`, `world-p00-yaw0`). The craft's sequences followed every 3 ticks: death (stage 8) 0 pieces past the old 240x320 view before, 36,668 after (up to 396 a frame, 1104 px past it); exit (stage 1, the stage clear) 0 before, 95,358 after (up to 437 a frame, 1280 px, the margin); warp-in 0 before, 23,492 after. Lift over each sequence, median/90%/max: death 0.12/0.30/0.57 m before, 0.57/0.81/0.90 after; exit 0.18/0.37/0.59 before, 0.67/0.84/0.90; warp-in 0.17/0.32/0.57 before, 0.63/0.83/0.90. The bench's `craft-breakup` moment (12 ticks into the warp-in) median 0.24 to 0.69 m. Shatter 36 ticks in: median 0.11 to 0.29 m, max 0.18 to 0.37; rings median 0.12-0.15 to 0.19-0.23, max 0.20 to 0.27. Nearest effect 0.60 m from the eye (near fade 0.4), its disparity 115.19 px, expected 115.20, +69.10 px crossed. Beams in front at the busy moment 1,804 to 4,294 (all beams 55,676 to 57,714); nearest grid in front 1.24 to 0.67 m, splash stars to 0.44 m. Crossing at ratio 2.5: 0.45 mm step, 0.462 m per ratio behind vs 0.450 in front; 9 crossings in 300 ticks, largest step 9.4 mm against 12.5 mm elsewhere. Pointer under a 12 cm effect still x0.50/x0.25. llvmpipe, one run each, same machine: whole world pitch 0 59.2/64.7 to 62.3/67.4 ms per eye (1.05x/1.04x), pitch 45 66.5/73.6 to 72.8/78.2 (1.09x/1.06x), warp-in moment 40.5/43.4 to 46.4/49.0 (1.15x/1.13x), the panning view 57.1 to 61.7; CPU build 3.70 to 4.02 ms. Frame, forced run, `--play`: the headset was awake and facing away from the deck (both builds' dumps black), so its 0.55/0.53 to 0.58/0.54 ms per eye isn't a content cost; the render thread's CPU build went 4.37 to 5.00 ms (thread 5.0 to 5.6 ms of 8.33) | |
 
 Run the bench: `grpp_vr_bench <assets> <output dir>` from a `-DGRPP_VR=ON -DBUILD_TESTING=ON`
 build (needs zlib for the PNG writer). It plays stage 8 to its busiest mid-wave moment,
@@ -257,7 +279,11 @@ checks fail.
 
 - GPU cost of the whole-world grid: a worn run needs to confirm `gpu_eye` at 120 Hz with
   the tight footprints (see Grid cost below). Standby runs scale the old worn 3.2/3.4 ms
-  per eye to roughly 2.3 to 2.8.
+  per eye to roughly 2.3 to 2.8. More of the tunnel in front added 4 to 9% per eye on
+  llvmpipe at the busy moment, which would put that at about 2.4 to 3.0, near the 2.8 ms an
+  eye that both eyes at 120 Hz allow. The Frame run that round faced away from the deck, so
+  a worn `gpu_eye` is what settles it. If it's over, crossing at ratio 2
+  (`BackgroundCrossRatio`) keeps about half the extra planes.
 - `SourceVisuals::glyphTrail` reads one byte past a glyph row in some effects (AddressSanitizer,
   `visuals.cpp` row loop, `text[column]` with `column >= text.size()`). It's in the source
   path, not the VR one, and predates this work.
