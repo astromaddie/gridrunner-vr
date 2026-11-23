@@ -17,3 +17,6 @@ resources/*.png -text
 resources/*.ico -text
 android/gradle/wrapper/*.jar -text
 tests/fixtures/* -text
+*.sh text eol=lf
+*.py text eol=lf
+*.cmake text eol=lf

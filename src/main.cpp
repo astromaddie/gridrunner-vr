@@ -10,6 +10,12 @@
 #include "grpp/touch_actions.hpp"
 #include "original_tables.hpp"
 #include <SDL3/SDL_main.h>
+#ifdef GRPP_VR
+#include "xr/probe_renderer.hpp"
+#include "xr/xr_host.hpp"
+#include <cstdlib>
+#include <sfvr/sfvr_view.h>
+#endif
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -153,6 +159,9 @@ struct Session {
     bool bombHeld = false;
     TouchActions touchActions;
     bool blockSouth = false;
+#ifdef GRPP_VR
+    grpp::vr::PadState vr; // Frame controllers, merged with the SDL pad
+#endif
 
     const Canvas &activeCanvas() const {
         return mode == SessionMode::Frontend && frontend ? frontend->canvas()
@@ -203,6 +212,34 @@ struct Session {
 float axis(SDL_Gamepad *pad, SDL_GamepadAxis axis) {
     return pad ? std::clamp(SDL_GetGamepadAxis(pad, axis) / 32767.f, -1.f, 1.f) : 0;
 }
+// The game's pad reads. In the VR build the Frame controllers OR into them.
+bool padHeld(const Session &s, SDL_GamepadButton button) {
+    const bool sdl = s.pad && SDL_GetGamepadButton(s.pad, button);
+#ifdef GRPP_VR
+    switch (button) {
+    case SDL_GAMEPAD_BUTTON_SOUTH:
+        return sdl || s.vr.south;
+    case SDL_GAMEPAD_BUTTON_EAST:
+        return sdl || s.vr.east;
+    case SDL_GAMEPAD_BUTTON_WEST:
+        return sdl || s.vr.west;
+    default:
+        break;
+    }
+#endif
+    return sdl;
+}
+float padAxis(const Session &s, SDL_GamepadAxis which) {
+    const float sdl = axis(s.pad, which);
+#ifdef GRPP_VR
+    const float vr = which == SDL_GAMEPAD_AXIS_LEFTX   ? s.vr.leftX
+                     : which == SDL_GAMEPAD_AXIS_LEFTY ? s.vr.leftY
+                                                       : 0.f;
+    return std::fabs(vr) > std::fabs(sdl) ? vr : sdl;
+#else
+    return sdl;
+#endif
+}
 int run(const Options &opt) {
     if (opt.help) {
         std::puts("Gridrunner++ Enhanced 1.2.0\n"
@@ -228,6 +265,11 @@ int run(const Options &opt) {
 #endif
     // Finger input is handled directly; do not also synthesize mouse clicks.
     SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
+#ifdef GRPP_VR
+    // The OpenXR GL binding on the Frame is Xlib/GLX (gamescope's Xwayland).
+    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "x11");
+    SDL_SetHint(SDL_HINT_VIDEO_FORCE_EGL, "0");
+#endif
     SDL_SetAppMetadata("Gridrunner++ Enhanced", "1.2.0", "org.llamasoft.grpp.enhanced");
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD | (opt.audio ? SDL_INIT_AUDIO : 0)))
         throw std::runtime_error(SDL_GetError());
@@ -259,6 +301,10 @@ int run(const Options &opt) {
 #ifdef GRPP_APP_CHECKS
         if (opt.touchOffTest && !secondaryInputDetectedForTest)
             return false;
+#endif
+#ifdef GRPP_VR
+        if (s.vr.active)
+            return true;
 #endif
         return s.pad || SDL_HasKeyboard() || SDL_HasMouse();
     };
@@ -315,9 +361,17 @@ int run(const Options &opt) {
     if (opt.reference)
         s.settings.original = true;
     s.reference = s.settings.original;
+#ifdef GRPP_VR
+    // SteamVR's GL binding needs desktop GL 4.3+. Zink gives 4.6 core, which
+    // also compiles the game's #version 300 es shaders (ARB_ES3_compatibility).
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 4);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
+#else
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
+#endif
     SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
     SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 0);
     SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 0);
@@ -325,7 +379,12 @@ int run(const Options &opt) {
         SDL_CreateWindow("Gridrunner++ Enhanced", opt.windowWidth, opt.windowHeight,
                          SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY |
                              (!DisplaySelectionAvailable ? SDL_WINDOW_FULLSCREEN : 0) |
-                             (opt.hidden ? SDL_WINDOW_HIDDEN : 0));
+                             (opt.hidden ? SDL_WINDOW_HIDDEN : 0)
+#ifdef GRPP_VR
+                             // The headset is the display; the window only carries the GL context.
+                             | (std::getenv("GRPP_VR_SHOW_WINDOW") ? 0 : SDL_WINDOW_HIDDEN)
+#endif
+                         );
     if (!window)
         throw std::runtime_error(SDL_GetError());
     std::unique_ptr<SDL_Window, decltype(&SDL_DestroyWindow)> windowGuard(window,
@@ -344,9 +403,27 @@ int run(const Options &opt) {
     } cursorGuard;
     GlesRenderer renderer(window, s.assets);
     renderer.frameQueue(1);
+#ifdef GRPP_VR
+    // xrWaitFrame paces the loop; the window is never swapped.
+    std::string vrError;
+    auto vrHost = grpp::vr::Host::create(window, vrError);
+    if (!vrHost)
+        throw std::runtime_error("OpenXR: " + vrError);
+    // The diorama renderer plugs in here through the same seam; until then the
+    // probe draws.
+    auto vrProbe = std::make_unique<grpp::vr::ProbeRenderer>(
+        [&s]() { return std::pair<int, int>{s.fieldWidth(), s.fieldHeight()}; });
+    grpp::vr::EyeRenderer *eyeRenderer = vrProbe.get();
+    SDL_Log("[vr] eye renderer: probe");
+    grpp::vr::PadState vrPrevious;
+    sfvr_view_button vrViewButton{};
+    float vrLastHitX = -1, vrLastHitY = -1;
+    bool vrFocused = false;
+#else
     if (!SDL_GL_SetSwapInterval(0))
         throw std::runtime_error("Native input clock requires nonblocking swap: " +
                                  std::string(SDL_GetError()));
+#endif
     std::unique_ptr<Audio> audio;
     if (opt.audio)
         audio = std::make_unique<Audio>(opt.assets, s.assets.arse());
@@ -704,6 +781,89 @@ int run(const Options &opt) {
             lastRenderOrientation = rotation;
         }
     };
+    // Gamepad button presses, shared by SDL pads and (in the VR build) the Frame controllers.
+    auto gamepadButton = [&](int button) {
+        if (s.paused) {
+            pointerActive = false;
+            switch (button) {
+            case SDL_GAMEPAD_BUTTON_START:
+                togglePause();
+                break;
+            case SDL_GAMEPAD_BUTTON_SOUTH:
+                menuInput.confirm = true;
+                break;
+            case SDL_GAMEPAD_BUTTON_DPAD_UP:
+                menuInput.vertical = -1;
+                break;
+            case SDL_GAMEPAD_BUTTON_DPAD_DOWN:
+                menuInput.vertical = 1;
+                break;
+            case SDL_GAMEPAD_BUTTON_DPAD_LEFT:
+                menuInput.horizontal = -1;
+                break;
+            case SDL_GAMEPAD_BUTTON_DPAD_RIGHT:
+                menuInput.horizontal = 1;
+                break;
+            default:
+                break;
+            }
+            return;
+        }
+        switch (button) {
+        case SDL_GAMEPAD_BUTTON_DPAD_LEFT:
+            if (s.mode == SessionMode::Frontend)
+                menuInput.horizontal = -1;
+            pointerActive = false;
+            break;
+        case SDL_GAMEPAD_BUTTON_DPAD_RIGHT:
+            if (s.mode == SessionMode::Frontend)
+                menuInput.horizontal = 1;
+            pointerActive = false;
+            break;
+        case SDL_GAMEPAD_BUTTON_DPAD_UP:
+            menuInput.vertical = -1;
+            pointerActive = false;
+            break;
+        case SDL_GAMEPAD_BUTTON_DPAD_DOWN:
+            menuInput.vertical = 1;
+            pointerActive = false;
+            break;
+        case SDL_GAMEPAD_BUTTON_SOUTH:
+            if (s.playing() && !s.blockSouth)
+                s.latch.press(0x20u);
+            if (s.mode == SessionMode::Frontend) {
+                menuInput.confirm = true;
+                pointerActive = false;
+            } else if (s.mode == SessionMode::DirectPlay &&
+                       s.game.phase() == GamePhase::GameOver)
+                selectSession(SessionMode::DirectPlay);
+            break;
+        case SDL_GAMEPAD_BUTTON_START:
+            if (s.mode == SessionMode::Frontend &&
+                s.frontend->view() != FrontendView::Playing) {
+                menuInput.confirm = true;
+                pointerActive = false;
+                break;
+            }
+            togglePause();
+            break;
+        case SDL_GAMEPAD_BUTTON_EAST:
+            if (s.playing()) {
+                if (s.mode == SessionMode::Frontend ? s.frontend->game().arse()
+                                                    : s.game.arse())
+                    s.latch.press(1u);
+            } else if (s.mode == SessionMode::Frontend &&
+                       controllerBackAllowed(s.frontend->view()))
+                routeBack();
+            break;
+        case SDL_GAMEPAD_BUTTON_WEST:
+            if (s.playing())
+                s.latch.press(0x40u);
+            break;
+        default:
+            break;
+        }
+    };
     syncSurfaceOrientation();
     if (opt.startPaused)
         togglePause();
@@ -756,6 +916,9 @@ int run(const Options &opt) {
                 break;
             case SDL_EVENT_WINDOW_FOCUS_LOST:
             case SDL_EVENT_WILL_ENTER_BACKGROUND:
+#ifdef GRPP_VR
+                break; // the session's FOCUSED state owns focus in VR
+#endif
                 freezeDecoration();
                 s.originStick.cancel();
                 focused = false;
@@ -772,6 +935,9 @@ int run(const Options &opt) {
                 break;
             case SDL_EVENT_WINDOW_FOCUS_GAINED:
             case SDL_EVENT_DID_ENTER_FOREGROUND:
+#ifdef GRPP_VR
+                break;
+#endif
                 surfaceOrientationDirty = true;
                 focused = true;
                 if (DisplaySelectionAvailable)
@@ -1063,86 +1229,7 @@ int run(const Options &opt) {
                 }
                 break;
             case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
-                if (s.paused) {
-                    pointerActive = false;
-                    switch (event.gbutton.button) {
-                    case SDL_GAMEPAD_BUTTON_START:
-                        togglePause();
-                        break;
-                    case SDL_GAMEPAD_BUTTON_SOUTH:
-                        menuInput.confirm = true;
-                        break;
-                    case SDL_GAMEPAD_BUTTON_DPAD_UP:
-                        menuInput.vertical = -1;
-                        break;
-                    case SDL_GAMEPAD_BUTTON_DPAD_DOWN:
-                        menuInput.vertical = 1;
-                        break;
-                    case SDL_GAMEPAD_BUTTON_DPAD_LEFT:
-                        menuInput.horizontal = -1;
-                        break;
-                    case SDL_GAMEPAD_BUTTON_DPAD_RIGHT:
-                        menuInput.horizontal = 1;
-                        break;
-                    default:
-                        break;
-                    }
-                    break;
-                }
-                switch (event.gbutton.button) {
-                case SDL_GAMEPAD_BUTTON_DPAD_LEFT:
-                    if (s.mode == SessionMode::Frontend)
-                        menuInput.horizontal = -1;
-                    pointerActive = false;
-                    break;
-                case SDL_GAMEPAD_BUTTON_DPAD_RIGHT:
-                    if (s.mode == SessionMode::Frontend)
-                        menuInput.horizontal = 1;
-                    pointerActive = false;
-                    break;
-                case SDL_GAMEPAD_BUTTON_DPAD_UP:
-                    menuInput.vertical = -1;
-                    pointerActive = false;
-                    break;
-                case SDL_GAMEPAD_BUTTON_DPAD_DOWN:
-                    menuInput.vertical = 1;
-                    pointerActive = false;
-                    break;
-                case SDL_GAMEPAD_BUTTON_SOUTH:
-                    if (s.playing() && !s.blockSouth)
-                        s.latch.press(0x20u);
-                    if (s.mode == SessionMode::Frontend) {
-                        menuInput.confirm = true;
-                        pointerActive = false;
-                    } else if (s.mode == SessionMode::DirectPlay &&
-                               s.game.phase() == GamePhase::GameOver)
-                        selectSession(SessionMode::DirectPlay);
-                    break;
-                case SDL_GAMEPAD_BUTTON_START:
-                    if (s.mode == SessionMode::Frontend &&
-                        s.frontend->view() != FrontendView::Playing) {
-                        menuInput.confirm = true;
-                        pointerActive = false;
-                        break;
-                    }
-                    togglePause();
-                    break;
-                case SDL_GAMEPAD_BUTTON_EAST:
-                    if (s.playing()) {
-                        if (s.mode == SessionMode::Frontend ? s.frontend->game().arse()
-                                                            : s.game.arse())
-                            s.latch.press(1u);
-                    } else if (s.mode == SessionMode::Frontend &&
-                               controllerBackAllowed(s.frontend->view()))
-                        routeBack();
-                    break;
-                case SDL_GAMEPAD_BUTTON_WEST:
-                    if (s.playing())
-                        s.latch.press(0x40u);
-                    break;
-                default:
-                    break;
-                }
+                gamepadButton(event.gbutton.button);
                 break;
             default:
                 break;
@@ -1152,6 +1239,101 @@ int run(const Options &opt) {
             SDL_Delay(20);
             continue;
         }
+#ifdef GRPP_VR
+        vrHost->pollEvents();
+        if (vrHost->exitRequested())
+            running = false;
+        if (vrHost->focused() != vrFocused) {
+            vrFocused = vrHost->focused();
+            if (vrFocused) {
+                // Same as regaining window focus: restart the cadence, don't catch up.
+                cadence.reset(SDL_GetTicksNS());
+                nextRefreshCheck = 0;
+            } else {
+                freezeDecoration();
+                s.originStick.cancel();
+                s.touchActions.reset();
+                s.latch.reset();
+                s.bombHeld = false;
+                s.touching = false;
+                pointerHeld = alternateHeld = false;
+                menuInput = {};
+                s.frontend->cancelInput();
+                s.game.cancelPendingInput();
+                sfvr_view_reset(&vrViewButton);
+                if (audio)
+                    audio->stop();
+            }
+            SDL_Log("[vr] focus %s; simulation %s", vrFocused ? "gained" : "lost",
+                    vrFocused ? "running" : "frozen");
+        }
+        focused = vrFocused;
+        {
+            // Controllers enter through the game's own pad path: edges go to the
+            // same handler as SDL button presses, held state through padHeld().
+            const auto &pad = vrHost->pad();
+            s.vr = pad;
+            auto pressed = [&](bool now, bool before, int button) {
+                if (now && !before)
+                    gamepadButton(button);
+            };
+            pressed(pad.south, vrPrevious.south, SDL_GAMEPAD_BUTTON_SOUTH);
+            pressed(pad.east, vrPrevious.east, SDL_GAMEPAD_BUTTON_EAST);
+            pressed(pad.west, vrPrevious.west, SDL_GAMEPAD_BUTTON_WEST);
+            pressed(pad.start, vrPrevious.start, SDL_GAMEPAD_BUTTON_START);
+            pressed(pad.dpadUp, vrPrevious.dpadUp, SDL_GAMEPAD_BUTTON_DPAD_UP);
+            pressed(pad.dpadDown, vrPrevious.dpadDown, SDL_GAMEPAD_BUTTON_DPAD_DOWN);
+            pressed(pad.dpadLeft, vrPrevious.dpadLeft, SDL_GAMEPAD_BUTTON_DPAD_LEFT);
+            pressed(pad.dpadRight, vrPrevious.dpadRight, SDL_GAMEPAD_BUTTON_DPAD_RIGHT);
+            // L View: short press is the game's Back, hold 1 s recentres.
+            const unsigned view = sfvr_view_update(&vrViewButton, nullptr, pad.view,
+                                                   double(SDL_GetTicksNS()) * 1e-9);
+            if (view & SFVR_VIEW_SHORT_PRESS)
+                routeBack();
+            if (view & SFVR_VIEW_RECENTRE) {
+                vrHost->recentre();
+                vrHost->haptic(.5f, .05f);
+            }
+            // Aim: the ray's point on the playfield is an absolute target, like
+            // touch Control 1. It takes over when the controller moves.
+            float hx = 0, hy = 0;
+            const bool hit = pad.aimValid && eyeRenderer->playfieldPoint(pad.aim, hx, hy);
+            if (hit && (std::fabs(hx - vrLastHitX) > .35f || std::fabs(hy - vrLastHitY) > .35f ||
+                        (pad.trigger && !vrPrevious.trigger))) {
+                vrLastHitX = hx;
+                vrLastHitY = hy;
+                s.pointerPause = false;
+                s.menuX = hx;
+                s.menuY = hy;
+                lastPointerNX = hx / float(s.fieldWidth());
+                lastPointerNY = hy / float(s.fieldHeight());
+                if (!s.paused) {
+                    s.pointerX = std::clamp(hx, 0.f, float(s.fieldWidth() - 1));
+                    s.pointerY = std::clamp(hy, 0.f, float(s.fieldHeight() - 1));
+                }
+                pointerActive = true;
+            }
+            // Trigger acts like the mouse's left button on the pointed spot.
+            if (pad.trigger && !vrPrevious.trigger) {
+                s.suppressMenuRelease = false;
+                if (s.paused)
+                    pointerHeld = hit;
+                else if (s.mode == SessionMode::DirectPlay && s.game.phase() == GamePhase::GameOver)
+                    selectSession(SessionMode::DirectPlay);
+                else if (s.mode == SessionMode::Frontend || s.playing())
+                    pointerHeld = true;
+            } else if (!pad.trigger && vrPrevious.trigger) {
+                if (s.suppressMenuRelease)
+                    s.suppressMenuRelease = false;
+                else {
+                    pointerHeld = false;
+                    menuInput.pointerReleased = hit;
+                }
+            }
+            vrPrevious = pad;
+            vrProbe->pointer(s.pointerX, s.pointerY, pointerHeld);
+        }
+#endif
 #ifdef GRPP_APP_CHECKS
 #include "../tests/app_checks/after_input.inc"
 #endif
@@ -1184,8 +1366,8 @@ int run(const Options &opt) {
             nextRefreshCheck = now + 1'000'000'000;
         }
         if (s.paused) {
-            const float px = axis(s.pad, SDL_GAMEPAD_AXIS_LEFTX),
-                        py = axis(s.pad, SDL_GAMEPAD_AXIS_LEFTY);
+            const float px = padAxis(s, SDL_GAMEPAD_AXIS_LEFTX),
+                        py = padAxis(s, SDL_GAMEPAD_AXIS_LEFTY);
             const int mx = px > .5f    ? 1
                            : px < -.5f ? -1
                                        : 0,
@@ -1276,8 +1458,8 @@ int run(const Options &opt) {
             s.pointerY = std::clamp(s.pointerY + inputStep * (int(keys[SDL_SCANCODE_DOWN]) -
                                                               int(keys[SDL_SCANCODE_UP])),
                                     0.f, float(s.fieldHeight() - 1));
-            float ax = axis(s.pad, SDL_GAMEPAD_AXIS_LEFTX),
-                  ay = axis(s.pad, SDL_GAMEPAD_AXIS_LEFTY);
+            float ax = padAxis(s, SDL_GAMEPAD_AXIS_LEFTX),
+                  ay = padAxis(s, SDL_GAMEPAD_AXIS_LEFTY);
             if (s.mode == SessionMode::Frontend && s.frontend->view() != FrontendView::Playing) {
                 int x = ax > .5f ? 1 : ax < -.5f ? -1 : 0, y = ay > .5f ? 1 : ay < -.5f ? -1 : 0;
                 if (x && x != stickMenuX) {
@@ -1302,7 +1484,7 @@ int run(const Options &opt) {
                 pointerActive = false;
             }
             (void)pointerActive;
-            const bool south = s.pad && SDL_GetGamepadButton(s.pad, SDL_GAMEPAD_BUTTON_SOUTH);
+            const bool south = padHeld(s, SDL_GAMEPAD_BUTTON_SOUTH);
             if (!south)
                 s.blockSouth = false;
             LogicalInput input;
@@ -1315,13 +1497,13 @@ int run(const Options &opt) {
                       s.touchActions.secondary() ||
                       (s.playing() &&
                        (keys[SDL_SCANCODE_LSHIFT] || keys[SDL_SCANCODE_RSHIFT] ||
-                        (s.pad && SDL_GetGamepadButton(s.pad, SDL_GAMEPAD_BUTTON_EAST) &&
+                        (padHeld(s, SDL_GAMEPAD_BUTTON_EAST) &&
                          (s.mode == SessionMode::Frontend ? s.frontend->game().arse()
                                                           : s.game.arse())))))
                          ? 1u
                          : 0u) |
                     ((alternateHeld ||
-                      (s.pad && SDL_GetGamepadButton(s.pad, SDL_GAMEPAD_BUTTON_WEST)))
+                      (padHeld(s, SDL_GAMEPAD_BUTTON_WEST)))
                          ? 0x40u
                          : 0u));
             s.touchActions.sampled();
@@ -1404,6 +1586,21 @@ int run(const Options &opt) {
             menuPhase = (menuPhase + 1) % steps;
             // Fixed deadlines preserve the 30 ms simulation cadence across display rates.
         }
+#ifdef GRPP_VR
+        if (!vrHost->sessionRunning()) {
+            SDL_Delay(5); // nothing paces the loop until the session is READY
+            continue;
+        }
+        vrHost->frame(*eyeRenderer, [&](const grpp::vr::FrameTiming &) {
+            // Shared presentation state, once per XR frame; the game isn't advanced.
+            s.draw();
+            if (focused && !s.paused)
+                measureDecoration();
+            decorativeCamera.apply(s.canvas, decorativeCameraFraction);
+        });
+        ++rendered;
+        continue;
+#endif
         const bool gpuReady = renderer.frameReady();
         const auto presentNow = SDL_GetTicksNS();
         if (!presentation.due(presentNow) || !gpuReady) {
