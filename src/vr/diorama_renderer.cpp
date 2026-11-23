@@ -657,7 +657,7 @@ uint64_t DioramaRenderer::contentHash() const {
     mix(beams_.data(), beams_.size() * sizeof(BeamInstance));
     mix(sprites_.data(), sprites_.size() * sizeof(SpriteVertex));
     for (const auto &c : commands_) {
-        const uint64_t v[5]{uint64_t(c.kind), c.texture, c.first, c.count, c.depth};
+        const uint64_t v[5]{uint64_t(c.kind), c.texture, c.first, c.count, uint64_t(c.depth)};
         mix(v, sizeof v);
     }
     mix(clipPlanes_.data(), sizeof clipPlanes_);
