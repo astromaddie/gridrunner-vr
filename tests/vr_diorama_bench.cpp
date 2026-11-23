@@ -637,6 +637,11 @@ int main(int argc, char **argv) {
                     int frames = 0, outside = 0, worstOutside = 0, shots = 0;
                     float farthest = 0; // px past the old view's edge
                     std::vector<float> lifts;
+                    // How much a piece's lift follows its sideways distance from the
+                    // craft (per-frame correlation, averaged): near 1 is a V.
+                    double corrSum = 0;
+                    int corrFrames = 0;
+                    std::string coreTrace;
                     for (int k = 0; k <= 1400; ++k) {
                         g->step(input(q.start - 1 + k));
                         if (g->player().transitionTicks == 0 && k > 1)
@@ -650,6 +655,50 @@ int main(int argc, char **argv) {
                                     vw = float(g->canvas().width()),
                                     vh = float(g->canvas().height());
                         int out = 0, n = 0;
+                        float coreX = 0, coreY = 0, coreLift = -1;
+                        double sx = 0, sy = 0;
+                        int pieces = 0;
+                        for (const auto &d : c.draws())
+                            if (!d.referenceOnly && d.vrLayer == VrLayer::Effect3 && d.sheet >= 0) {
+                                if (d.spriteId == 111) {
+                                    coreX = d.x + d.width * .5f;
+                                    coreY = d.y + d.height * .5f;
+                                    coreLift = d.vrLift;
+                                } else {
+                                    sx += d.x;
+                                    sy += d.y;
+                                    ++pieces;
+                                }
+                            }
+                        if (coreLift < 0 && pieces) {
+                            coreX = float(sx / pieces);
+                            coreY = float(sy / pieces);
+                        }
+                        if (k % 30 == 0)
+                            coreTrace += " " + (coreLift < 0 ? std::string("-")
+                                                             : std::to_string(int(std::lround(
+                                                                   100 * base.effectReach(3) *
+                                                                   coreLift))));
+                        {
+                            double a = 0, b = 0, aa = 0, bb = 0, ab = 0;
+                            int m = 0;
+                            for (const auto &d : c.draws())
+                                if (!d.referenceOnly && d.vrLayer == VrLayer::Effect3 &&
+                                    d.sheet >= 0 && d.spriteId != 111) {
+                                    const double r = std::hypot(d.x - coreX, d.y - coreY),
+                                                 l = d.vrLift;
+                                    a += r, b += l, aa += r * r, bb += l * l, ab += r * l;
+                                    ++m;
+                                }
+                            if (m >= 20) {
+                                const double va = aa / m - (a / m) * (a / m),
+                                             vb = bb / m - (b / m) * (b / m);
+                                if (va > 1.e-9 && vb > 1.e-9) {
+                                    corrSum += (ab / m - (a / m) * (b / m)) / std::sqrt(va * vb);
+                                    ++corrFrames;
+                                }
+                            }
+                        }
                         for (const auto &d : c.draws()) {
                             if (d.referenceOnly || d.vrLayer != VrLayer::Effect3 || d.sheet < 0)
                                 continue;
@@ -677,9 +726,15 @@ int main(int argc, char **argv) {
                             bench.frame(c, false, {{0, seated.y, 1.2f}, 0, 0}, 1.2f, false,
                                         layout);
                             bench.dump(tag + "-wide", false);
-                            // From above: how far forward the pieces are.
-                            bench.frame(c, false, {{0, 4.f, -.9f}, 0, -90}, .8f, false, layout);
+                            // Effect sprites lie flat to the deck, so straight top and
+                            // side views see them edge on. These look down at 45 degrees
+                            // from above the seat, and across from the right at 53, so
+                            // their depth shows as an offset.
+                            bench.frame(c, false, {{0, 3.2f, .2f}, 0, -45}, .4f, false, layout);
                             bench.dump(tag + "-top", false);
+                            bench.frame(c, false, {{2.f, seated.y, 0}, 53, 0}, .45f, false,
+                                        layout);
+                            bench.dump(tag + "-side", false);
                             ++shots;
                         }
                     }
@@ -692,6 +747,11 @@ int main(int argc, char **argv) {
                                 "past it; lift median %.3f, 90%% %.3f, max %.3f m\n",
                                 q.name, stage, q.start, frames, outside, worstOutside, farthest, pick(.5),
                                 pick(.9), pick(1));
+                    std::printf("[vr-bench] sequence %s: lift against sideways distance, mean "
+                                "per-frame correlation %.2f over %d frames; core lift every 30 "
+                                "ticks (cm):%s\n",
+                                q.name, corrFrames ? corrSum / corrFrames : 0., corrFrames,
+                                coreTrace.c_str());
                 }
             }
 
