@@ -34,16 +34,36 @@ namespace {
 // started (logical px). Rises from 0 at the origin and eases toward 1; a fixed
 // per-particle share (from a hash of its place in the burst, never a random
 // stream) gives the burst volume and stays the same every frame.
-float burstLift(float spread, float reach, uint32_t key) {
-    if (spread <= 0 || reach <= 0)
-        return 0;
+uint32_t liftHash(uint32_t key) {
     key ^= key >> 16;
     key *= 0x7feb352du;
     key ^= key >> 15;
     key *= 0x846ca68bu;
     key ^= key >> 16;
-    const float share = .6f + .4f * float(key & 1023u) / 1023.f;
+    return key;
+}
+float burstLift(float spread, float reach, uint32_t key) {
+    if (spread <= 0 || reach <= 0)
+        return 0;
+    const float share = .6f + .4f * float(liftHash(key) & 1023u) / 1023.f;
     return (1.f - std::exp(-spread / reach)) * share;
+}
+// The craft's own sequences (death, exit, warp-in): each piece has its own depth
+// profile, hashed from its place in the craft and fixed for its life, so the
+// cloud has volume rather than fanning out in a V with sideways spread. progress
+// is how far through the sequence it is (|transition ticks| / 100). A quarter of
+// the pieces stay low (0.1 to 0.35 of the reach), the rest go 0.45 to 1; each
+// starts up to 12 frames late and rises over 10 to 35 frames, with zero slope at
+// its start, so nothing jumps.
+float craftLift(float progress, uint32_t key) {
+    const uint32_t h = liftHash(key), k = liftHash(h ^ 0x9e3779b9u);
+    const float a = float(h & 1023u) / 1023.f, b = float((h >> 10) & 1023u) / 1023.f,
+                c = float(k & 1023u) / 1023.f;
+    const float target =
+        a < .25f ? .1f + a : .45f + .55f * std::pow((a - .25f) / .75f, .8f);
+    const float onset = .12f * b, rise = .1f + .25f * c;
+    const float t = std::max(0.f, progress - onset) / rise;
+    return target * (1.f - std::exp(-t * t));
 }
 // Spread (logical px) at which a class is 63% of the way to its full reach. Short
 // enough that a burst is visibly off the deck within its first few frames.
@@ -333,9 +353,10 @@ void SourceVisuals::transformed(Entity &e, bool world, bool fixed) {
                                 atX = float(x) + tw - hx, atY = float(y) + th - hy;
                     const float spread = std::sqrt(nowX * nowX + nowY * nowY) -
                                          std::sqrt(atX * atX + atY * atY);
+                    const uint32_t key = liftKey_ * 7919u + uint32_t(x * 131 + y);
                     canvas_.vrLiftSince(canvas_.draws().size() - 1,
-                                        burstLift(spread, liftReach_,
-                                                  liftKey_ * 7919u + uint32_t(x * 131 + y)));
+                                        liftProgress_ >= 0 ? craftLift(liftProgress_, key)
+                                                           : burstLift(spread, liftReach_, key));
                 }
                 const int px = world ? sub32(e.x, player_.worldX) : e.x,
                           py = world ? sub32(e.y, player_.worldY) : e.y;
@@ -557,13 +578,15 @@ void SourceVisuals::entity(Entity &e) {
         break;
     case 9:
         liftReach_ = CraftReach;
+        liftProgress_ = std::min(float(std::abs(player_.transitionTicks)) / 100.f, 1.f);
         if (player_.transitionTicks < 0) {
             {
-                // The core rises a little as the craft comes apart.
+                // The core flies off the playfield with the pieces, all the way
+                // to the class's reach (and back onto it as the craft warps in).
                 const auto first = canvas_.draws().size();
                 sprite(111, pixel(e.x), pixel(e.y), packOriginalColor(color(10)));
-                canvas_.vrLiftSince(first,
-                                    .5f * (1.f - std::exp(float(player_.transitionTicks) / 6.f)));
+                const float t = liftProgress_ / .15f;
+                canvas_.vrLiftSince(first, 1.f - std::exp(-t * t));
             }
             const int x = e.x, y = e.y;
             for (int i = 1; i < 8; ++i) {
@@ -601,6 +624,7 @@ void SourceVisuals::entity(Entity &e) {
             e.vy = add32(e.vy, 32768);
         }
         liftReach_ = 0;
+        liftProgress_ = -1;
         break;
     case 10: {
         int animation = frame_ & 7;
