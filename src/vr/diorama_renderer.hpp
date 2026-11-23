@@ -20,10 +20,10 @@ struct DioramaPlacement {
     float deckDepthScale = .3f; // deck_depth_scale: 1 = true perspective, smaller flattens
     float deckPitch = 0;        // deck_pitch: 0 upright, tilts the top away like a table
     float tunnelForward = 1;    // deck_tunnel_forward: 0..1 of the way from deck to near fade
-    float effectForward = .7f;  // deck_effect_forward: metres the largest effects reach
+    float effectForward = .9f;  // deck_effect_forward: metres the largest effects reach
     float effectMedium = .55f;  // deck_effect_medium: shatters and rewards, share of that
     float effectSmall = .3f;    // deck_effect_small: impact rings, share of that
-    float nearFade = .5f;       // deck_near_fade: forward content is gone by this distance
+    float nearFade = .4f;       // deck_near_fade: forward content is gone by this distance
     float hudLift = .14f;       // HUD plane in front of the playfield
     float backgroundGap = .05f; // grid and stars this far behind the playfield, away from it
     float hudPlane() const { return hudLift; }
@@ -67,11 +67,18 @@ DeckFrame deckFrame(const DioramaPlacement &, int logicalWidth, int logicalHeigh
 // off the playfield along its normal (effects).
 Vec3 deckPoint(const DioramaPlacement &, const DeckFrame &, float x, float y, float depth,
                bool background, bool hud = false, float lift = 0);
-// Distance from the design eye of a layer in front of the playfield (ratio < 1),
-// and how much of it still shows there (1 on the deck, 0 at the near fade).
-float forwardDistance(const DioramaPlacement &, float ratio);
+// Distance from the design eye of a layer in front of the playfield, and how
+// much of it still shows there (1 on the deck, 0 at the near fade). crossing is
+// the ratio at which the layer passes through the deck: 1 for glyphs, which land
+// on the playfield, BackgroundCrossRatio for the grid and stars.
+float forwardDistance(const DioramaPlacement &, float ratio, float crossing = 1);
 float forwardFade(const DioramaPlacement &, float distance);
 constexpr float ForwardEndRatio = .25f; // planes stop at game depth 128
+// With the tunnel on, the grid and stars come through the deck at game depth
+// 1280 rather than 512, so two to three planes of each layer are in front of it
+// at once instead of one. From the design eye the picture is the same; only
+// their distances change.
+constexpr float BackgroundCrossRatio = 2.5f;
 
 class DioramaRenderer final : public EyeRenderer {
   public:

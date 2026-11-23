@@ -67,9 +67,10 @@ struct DecorativeGrid {
     int gpuMode = 0;
     double displayScaleX = 1, displayScaleY = 1, beamWidthScale = 1;
     // VR diorama only: planes keep travelling past the playfield (game depth
-    // 512) down to this depth, and planes nearer than 512 are drawn this many
-    // canvas sizes beyond each edge. The defaults leave the flat grid as it is.
-    double nearestDepth = 512, forwardMargin = 0;
+    // 512) down to this depth, and planes nearer than forwardFrom (the ones the
+    // diorama puts in front of the deck) are drawn this many canvas sizes
+    // beyond each edge. The defaults leave the flat grid as it is.
+    double nearestDepth = 512, forwardMargin = 0, forwardFrom = 512;
 };
 struct DecorativeStars {
     bool valid = false;
