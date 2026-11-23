@@ -204,14 +204,20 @@ void main(){
 const char *pointerFragmentSource = R"(#version 300 es
 precision highp float;
 uniform highp sampler2D sceneDepth;uniform float useDepth;
+// tint: colour and light. craftFade: where along the beam its fade toward the
+// craft starts (0..1), and 1 for the play pointer (no taper, fades to nothing).
+uniform vec4 tint;uniform vec2 craftFade;
 in vec2 local;flat in float kind;out vec4 outputColor;
 void main(){
  float a;
  if(kind>0.5){float r=length(local);if(r>1.0)discard;a=1.0-smoothstep(0.7,1.0,r);}
+ else if(craftFade.y>0.5)a=(1.0-smoothstep(0.4,1.0,abs(local.x)))*0.85*
+  (1.0-smoothstep(craftFade.x,1.0,local.y))*smoothstep(0.0,0.08,local.y);
  else a=(1.0-smoothstep(0.4,1.0,abs(local.x)))*mix(0.35,0.9,local.y);
  float stored=useDepth>0.5?texelFetch(sceneDepth,ivec2(gl_FragCoord.xy),0).r:1.0;
  if(gl_FragCoord.z>stored+1.e-6)a*=kind>0.5?0.5:0.25;
- outputColor=vec4(vec3(0.55,0.95,1.0)*a,a);
+ a*=tint.a;
+ outputColor=vec4(tint.rgb*a,a);
 }
 )";
 unsigned compile(unsigned kind, const char *source) {
@@ -310,6 +316,9 @@ void DioramaPlacement::applyEnvironment() {
     effectMedium = environment("GRPP_VR_DECK_EFFECT_MEDIUM", effectMedium);
     effectSmall = environment("GRPP_VR_DECK_EFFECT_SMALL", effectSmall);
     nearFade = environment("GRPP_VR_DECK_NEAR_FADE", nearFade);
+    trailForward = environment("GRPP_VR_DECK_TRAIL_FORWARD", trailForward);
+    pointerInPlay = environment("GRPP_VR_POINTER_IN_PLAY", pointerInPlay);
+    pointerPulse = environment("GRPP_VR_POINTER_PULSE", pointerPulse);
     repair();
 }
 void DioramaPlacement::repair() {
@@ -327,8 +336,13 @@ void DioramaPlacement::repair() {
     fix(effectSmall, 0.f, 1.f, .3f);
     fix(nearFade, .3f, 1.5f, .4f);
     fix(hudLift, 0.f, .2f, .14f);
-    // Effects stay 10 cm behind the near fade.
+    fix(trailForward, 0.f, 1.f, .25f);
+    fix(pointerInPlay, 0.f, 1.f, 1.f);
+    pointerInPlay = pointerInPlay >= .5f ? 1.f : 0.f;
+    fix(pointerPulse, 0.f, 1.f, .6f);
+    // Effects and the trail stay 10 cm behind the near fade.
     effectForward = std::min(effectForward, std::max(0.f, deckDistance - nearFade - .1f));
+    trailForward = std::min(trailForward, std::max(0.f, deckDistance - nearFade - .1f));
     fix(backgroundGap, 0.f, 1.f, .05f);
 }
 
@@ -340,6 +354,8 @@ float DioramaPlacement::effectReach(int effectClass) const {
         return effectForward * effectMedium;
     case 1:
         return effectForward * effectSmall;
+    case 4:
+        return trailForward;
     default:
         return 0;
     }
@@ -593,7 +609,7 @@ void DioramaRenderer::reloadPages(const Assets &assets) {
     }
 }
 
-void DioramaRenderer::prepareFrame(double) {
+void DioramaRenderer::prepareFrame(double predictedDisplaySeconds) {
     beams_.clear();
     sprites_.clear();
     commands_.clear();
@@ -603,6 +619,26 @@ void DioramaRenderer::prepareFrame(double) {
     const auto buildStart = std::chrono::steady_clock::now();
     build(*source_);
     source_ = nullptr;
+    // The play pointer's look for this frame: a hue that goes once round the
+    // colour wheel every 6 s (a slow sweep, never a flash), lifted a quarter of
+    // the way to white like a phosphor line's core, and its light from the
+    // sound pulse. Its target fades in and out over 0.2 s as the craft appears
+    // and goes (warp-in, death), held where it was last seen.
+    {
+        const double dt = lastSeconds_ < 0 ? -1 : predictedDisplaySeconds - lastSeconds_;
+        lastSeconds_ = predictedDisplaySeconds;
+        const float want = craftSeen_ ? 1.f : 0.f;
+        if (dt <= 0 || dt > .25)
+            craftPresence_ = want;
+        else
+            craftPresence_ += std::clamp(want - craftPresence_, -float(dt) * 5.f, float(dt) * 5.f);
+        const double hue = predictedDisplaySeconds / 6.0;
+        for (int i = 0; i < 3; ++i) {
+            const float c = .5f + .5f * float(std::cos(2 * 3.14159265358979 * (hue + i / 3.0)));
+            pointerColour_[size_t(i)] = .75f * c + .25f;
+        }
+        pointerLight_ = .55f + .45f * placement_.pointerPulse * std::clamp(pointer_.pulse, 0.f, 1.f);
+    }
     const auto uploadStart = std::chrono::steady_clock::now();
     // One upload per frame for everything both eyes draw.
     glBindBuffer(GL_ARRAY_BUFFER, spriteBuffer_);
@@ -804,6 +840,7 @@ void DioramaRenderer::build(const Canvas &src) {
         list.clear();
     std::array<std::array<float, 4>, 6> rects{};
     std::array<int, 6> rectUsed{};
+    bool craftFound = false;
     auto visit = [&](const Draw &d, bool star) {
         if (d.referenceOnly || d.sheet == -4 || d.sheet == -2)
             return;
@@ -812,6 +849,13 @@ void DioramaRenderer::build(const Canvas &src) {
             return;
         const auto where = bucket(d, star);
         lists_[size_t(where)].push_back({&d, star});
+        if (d.vrCraft && d.sheet >= 0 && !craftFound) {
+            craftFound = true;
+            const float cx = deckX(d.x + d.width * .5f), cy = deckY(d.y + d.height * .5f);
+            craftAt_ = deckPoint(placement_, frame_, cx, cy, 0, false);
+            stats_.craftX = cx;
+            stats_.craftY = cy;
+        }
         if (where != Bucket::Hud)
             return;
         // One rectangle per HUD group (each anchor, screen text, the rest).
@@ -873,6 +917,7 @@ void DioramaRenderer::build(const Canvas &src) {
         stats_.nearestForward = 0;
     if (stats_.nearestEffect > 1.e8f)
         stats_.nearestEffect = 0;
+    craftSeen_ = craftFound;
 }
 
 DioramaRenderer::Bucket DioramaRenderer::bucket(const Draw &d, bool star) const {
@@ -889,6 +934,8 @@ DioramaRenderer::Bucket DioramaRenderer::bucket(const Draw &d, bool star) const 
             return Bucket::Behind;
     }
     switch (d.vrLayer) {
+    case VrLayer::Trail:
+        return placement_.trailForward > 0 ? Bucket::Trail : Bucket::Play;
     case VrLayer::Effect1:
         return Bucket::Effect1;
     case VrLayer::Effect2:
@@ -901,7 +948,7 @@ DioramaRenderer::Bucket DioramaRenderer::bucket(const Draw &d, bool star) const 
 }
 
 void DioramaRenderer::addDraw(const Draw &d, bool star, Bucket where) {
-    if (where >= Bucket::Effect1 && where <= Bucket::Effect3)
+    if (lifted(where))
         ++stats_.effectDraws;
     if (d.sheet != -3) {
         addSprite(d, where);
@@ -918,10 +965,13 @@ void DioramaRenderer::addDraw(const Draw &d, bool star, Bucket where) {
 
 // Effects in depth: each draw at its own share of its class's reach.
 float DioramaRenderer::liftOf(const Draw &d, Bucket where, bool end) {
-    if (where < Bucket::Effect1 || where > Bucket::Effect3)
+    if (!lifted(where))
         return 0;
     const float share = std::clamp(end ? d.vrLiftEnd : d.vrLift, 0.f, 1.f);
-    const float lift = placement_.effectReach(int(where) - int(Bucket::Effect1) + 1) * share;
+    const float lift =
+        placement_.effectReach(where == Bucket::Trail ? 4
+                                                      : int(where) - int(Bucket::Effect1) + 1) *
+        share;
     stats_.nearestEffect = std::min(stats_.nearestEffect, placement_.deckDistance - lift);
     return lift;
 }
@@ -950,7 +1000,7 @@ void DioramaRenderer::addBeam(const Draw &d, bool background, Bucket where) {
     if (std::max({c.r, c.g, c.b}) == 0 || energy <= 0)
         return;
     const bool hud = where == Bucket::Hud;
-    const bool effect = where >= Bucket::Effect1 && where <= Bucket::Effect3;
+    const bool effect = lifted(where);
     const float liftA = liftOf(d, where, false), liftB = liftOf(d, where, true);
     if (where == Bucket::Forward) {
         // Gone before it reaches the face.
@@ -1028,7 +1078,7 @@ void DioramaRenderer::addQuad(const std::array<std::array<float, 2>, 4> &logical
                               const std::array<float, 8> &uv, const SpriteVertex &style, Kind kind,
                               unsigned texture, Bucket where, float lift) {
     const bool hud = where == Bucket::Hud;
-    const bool effect = where >= Bucket::Effect1 && where <= Bucket::Effect3;
+    const bool effect = lifted(where);
     const int depth = kind != Kind::Sprites ? 0 : hud ? 1 : effect ? 2 : 0;
     if (commands_.empty() || commands_.back().kind != kind || commands_.back().texture != texture ||
         commands_.back().depth != depth)
@@ -1326,6 +1376,36 @@ void DioramaRenderer::buildPointer() {
     const Vec3 o{r.origin[0], r.origin[1], r.origin[2]}, d{r.direction[0], r.direction[1],
                                                           r.direction[2]};
     const auto &f = frame_;
+    if (pointer_.toCraft) {
+        // In play: from the hand to the craft on the deck, fading out over its
+        // last 35 cm so the craft itself is never covered, ending 3 cm short.
+        // No dot: the craft is where the beam lands.
+        if (placement_.pointerInPlay < .5f || craftPresence_ <= 0)
+            return;
+        const Vec3 to = craftAt_ - o;
+        const float length = std::sqrt(dot(to, to));
+        if (length < .1f)
+            return;
+        const Vec3 dir = to * (1.f / length);
+        const Vec3 a = o + dir * .03f, b = o + dir * (length - .03f);
+        craftFadeStart_ = std::max(0.f, 1.f - .35f / (length - .06f));
+        stats_.pointerShown = stats_.pointerToCraft = true;
+        stats_.craftPresence = craftPresence_;
+        stats_.pointerLight = pointerLight_ * craftPresence_;
+        std::copy(pointerColour_.begin(), pointerColour_.end(), stats_.pointerColour);
+        auto beam = [&](const Vec3 &p, const Vec3 &q, float side, float along) {
+            PointerVertex v{};
+            v.position[0] = p.x, v.position[1] = p.y, v.position[2] = p.z;
+            v.other[0] = q.x, v.other[1] = q.y, v.other[2] = q.z;
+            v.info[1] = side * 1.5f;
+            v.info[2] = side;
+            v.info[3] = along;
+            pointerVertices_.push_back(v);
+        };
+        beam(a, b, -1, 0), beam(a, b, 1, 0), beam(b, a, 1, 1);
+        beam(a, b, -1, 0), beam(b, a, 1, 1), beam(b, a, -1, 1);
+        return;
+    }
     // Same plane playfieldPoint hits: the deck, or the HUD plane under a pause menu.
     const float lift = layout_.pointerOnHud ? placement_.hudPlane() : 0.f;
     const Vec3 centre = f.centre + f.normal * lift;
@@ -1385,6 +1465,14 @@ void DioramaRenderer::drawPointer(const float *viewProjection, int width, int he
                        viewProjection);
     glUniform2f(glGetUniformLocation(pointerProgram_, "viewportSize"), float(width), float(height));
     glUniform1f(glGetUniformLocation(pointerProgram_, "useDepth"), depth ? 1.f : 0.f);
+    if (pointer_.toCraft) {
+        glUniform4f(glGetUniformLocation(pointerProgram_, "tint"), pointerColour_[0],
+                    pointerColour_[1], pointerColour_[2], pointerLight_ * craftPresence_);
+        glUniform2f(glGetUniformLocation(pointerProgram_, "craftFade"), craftFadeStart_, 1.f);
+    } else {
+        glUniform4f(glGetUniformLocation(pointerProgram_, "tint"), .55f, .95f, 1.f, 1.f);
+        glUniform2f(glGetUniformLocation(pointerProgram_, "craftFade"), 1.f, 0.f);
+    }
     glActiveTexture(GL_TEXTURE2);
     glBindTexture(GL_TEXTURE_2D, depth_);
     glActiveTexture(GL_TEXTURE0);

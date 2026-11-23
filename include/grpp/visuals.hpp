@@ -76,6 +76,9 @@ class SourceVisuals {
     // The craft's sequences: their progress (0..1), which sets each piece's lift
     // from its own profile instead of from its spread. Negative when unused.
     float liftProgress_ = -1;
+    // Converging sequences (the warp-in, a power-up collection): liftProgress_
+    // runs from 1 at the start to 0 as the pieces land on the playfield.
+    bool liftAssemble_ = false;
     Canvas &canvas_;
     const Assets &assets_;
     PlayerState &player_;

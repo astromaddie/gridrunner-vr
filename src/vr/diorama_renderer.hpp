@@ -25,11 +25,15 @@ struct DioramaPlacement {
     float effectMedium = .55f;  // deck_effect_medium: shatters and rewards, share of that
     float effectSmall = .3f;    // deck_effect_small: impact rings, share of that
     float nearFade = .4f;       // deck_near_fade: forward content is gone by this distance
+    float trailForward = .25f;  // deck_trail_forward: metres the craft's oldest follower rises
+    float pointerInPlay = 1;    // pointer_in_play: 1 runs the pointer to the craft in play
+    float pointerPulse = .6f;   // pointer_pulse: how much the play pointer pulses with sound
     float hudLift = .14f;       // HUD plane in front of the playfield
     float backgroundGap = .05f; // grid and stars this far behind the playfield, away from it
     float hudPlane() const { return hudLift; }
     // Metres a draw of this effect class comes forward at its full share (lift 1).
     // Class 3 is the largest (the craft), 2 medium, 1 small; 0 is the deck.
+    // Class 4 is the craft's trail (deck_trail_forward).
     float effectReach(int effectClass) const;
     void applyEnvironment();    // GRPP_VR_DECK_DISTANCE, _DECK_HEIGHT, _DECK_WIDTH, ...
     void repair();              // clamps every key into its valid range
@@ -116,7 +120,9 @@ class DioramaRenderer final : public EyeRenderer {
         float nearestBackground = 0, farthestBackground = 0; // metres from the design eye
         float nearestForward = 0;                             // metres from the design eye
         float nearestEffect = 0;                              // metres from the design eye
-        bool pointerShown = false, pointerOnDeck = false;
+        bool pointerShown = false, pointerOnDeck = false, pointerToCraft = false;
+        float pointerColour[3]{}, pointerLight = 0, craftPresence = 0;
+        float craftX = -1, craftY = -1; // deck logical, -1 when the canvas has no craft
         float buildMs = 0, uploadMs = 0; // CPU: resampling and placement, then the uploads
     };
     const Stats &stats() const { return stats_; }
@@ -149,8 +155,15 @@ class DioramaRenderer final : public EyeRenderer {
         float position[3], other[3], info[4]; // info: kind (0 beam, 1 dot), side, u, v
     };
     void buildPointer();
+    // The play pointer's target and look, updated once per prepareFrame.
+    bool craftSeen_ = false;
+    Vec3 craftAt_{};
+    float craftPresence_ = 0, pointerLight_ = 1, craftFadeStart_ = .7f;
+    std::array<float, 3> pointerColour_{.55f, .95f, 1.f};
+    double lastSeconds_ = -1;
     void drawPointer(const float *viewProjection, int width, int height, bool depth);
-    enum class Bucket { Behind, Play, Effect1, Effect2, Effect3, Hud, Forward, Count };
+    enum class Bucket { Behind, Play, Trail, Effect1, Effect2, Effect3, Hud, Forward, Count };
+    static bool lifted(Bucket b) { return b >= Bucket::Trail && b <= Bucket::Effect3; }
     // Per-frame scratch kept between frames so its storage is reused.
     Canvas gridScratch_, starScratch_;
     std::array<std::vector<std::pair<const Draw *, bool>>, size_t(Bucket::Count)> lists_;

@@ -55,15 +55,43 @@ float burstLift(float spread, float reach, uint32_t key) {
 // the pieces stay low (0.1 to 0.35 of the reach), the rest go 0.45 to 1; each
 // starts up to 12 frames late and rises over 10 to 35 frames, with zero slope at
 // its start, so nothing jumps.
+float pieceTarget(float a) {
+    return a < .25f ? .1f + a : .45f + .55f * std::pow((a - .25f) / .75f, .8f);
+}
 float craftLift(float progress, uint32_t key) {
     const uint32_t h = liftHash(key), k = liftHash(h ^ 0x9e3779b9u);
     const float a = float(h & 1023u) / 1023.f, b = float((h >> 10) & 1023u) / 1023.f,
                 c = float(k & 1023u) / 1023.f;
-    const float target =
-        a < .25f ? .1f + a : .45f + .55f * std::pow((a - .25f) / .75f, .8f);
+    const float target = pieceTarget(a);
     const float onset = .12f * b, rise = .1f + .25f * c;
     const float t = std::max(0.f, progress - onset) / rise;
     return target * (1.f - std::exp(-t * t));
+}
+// The converging sequences (the warp-in, a power-up collection) run the other
+// way: remaining is 1 at the start and 0 when the craft is whole on the deck.
+// Each piece starts out in the air at its own height (the same spread of
+// targets as the break-up), holds there, then comes down over 20 to 60% of
+// the sequence and lands with zero slope somewhere in its last 30%, so the
+// craft assembles out of the air in front of you a piece at a time instead
+// of sinking as one sheet.
+float assembleLift(float remaining, uint32_t key) {
+    const uint32_t h = liftHash(key ^ 0x5bd1e995u), k = liftHash(h ^ 0x9e3779b9u);
+    const float a = float(h & 1023u) / 1023.f, b = float((h >> 10) & 1023u) / 1023.f,
+                c = float(k & 1023u) / 1023.f;
+    const float land = .3f * b, fall = .2f + .4f * c;
+    const float t = std::max(0.f, remaining - land) / fall;
+    return pieceTarget(a) * (1.f - std::exp(-t * t));
+}
+// The trail of followers behind the craft rises toward the viewer with age
+// (in game updates, 4 a follower): 0 on the craft, a third of the trail's
+// reach at 8, 70% at 16 and nearly all of it at the oldest the game draws (32,
+// sheep power 9), so even a short trail lifts visibly. Each follower's age is
+// fixed by its place in the trail, so its height never changes frame to frame,
+// and the curve is smooth in age, so the trail bends up like a plume instead
+// of stepping.
+float trailLift(float ageTicks) {
+    const float u = std::max(ageTicks, 0.f) / 14.f;
+    return 1.f - std::exp(-u * std::sqrt(u));
 }
 // Spread (logical px) at which a class is 63% of the way to its full reach. Short
 // enough that a burst is visibly off the deck within its first few frames.
@@ -355,8 +383,9 @@ void SourceVisuals::transformed(Entity &e, bool world, bool fixed) {
                                          std::sqrt(atX * atX + atY * atY);
                     const uint32_t key = liftKey_ * 7919u + uint32_t(x * 131 + y);
                     canvas_.vrLiftSince(canvas_.draws().size() - 1,
-                                        liftProgress_ >= 0 ? craftLift(liftProgress_, key)
-                                                           : burstLift(spread, liftReach_, key));
+                                        liftProgress_ < 0 ? burstLift(spread, liftReach_, key)
+                                        : liftAssemble_   ? assembleLift(liftProgress_, key)
+                                                          : craftLift(liftProgress_, key));
                 }
                 const int px = world ? sub32(e.x, player_.worldX) : e.x,
                           py = world ? sub32(e.y, player_.worldY) : e.y;
@@ -462,7 +491,9 @@ void SourceVisuals::entity(Entity &e) {
             if (i == player_.sheepPower - 1) {
                 spriteOffsetX_ = float(uint32_t(e.x) & 65535u) / 65536.f;
                 spriteOffsetY_ = float(uint32_t(e.y) & 65535u) / 65536.f;
+                const auto first = canvas_.draws().size();
                 sprite(e.sprite, pixel(e.x), pixel(e.y));
+                canvas_.vrCraftSince(first);
             } else {
                 phase += .2f;
                 const auto &p = e.history[cursor & 63u];
@@ -473,15 +504,24 @@ void SourceVisuals::entity(Entity &e) {
                        packOriginalColor(cycleColor(original::cycles[7], phase)));
                 if (canvas_.draws().size() > first)
                     canvas_.markSilhouette();
+                // VR: the trail rises with the follower's age (4 ticks a place).
+                canvas_.vrLayerSince(first, VrLayer::Trail);
+                canvas_.vrLiftSince(first, trailLift(float((player_.sheepPower - i) * 4)));
                 cursor += 4;
             }
         }
         break;
     }
     case 1:
+        // Each fragment on its own depth profile, like the craft's break-up, so
+        // the pieces don't fan out in a cone with their spread. The scale runs
+        // 0 to 65536 over the shatter's 32 ticks; the profiles run over its
+        // first half, so the pieces are well off the deck while they're seen.
         liftReach_ = ShatterReach;
         liftKey_ = 1;
+        liftProgress_ = std::clamp(float(e.scale) / 32768.f, 0.f, 1.f);
         transformed(e, true, false);
+        liftProgress_ = -1;
         liftReach_ = 0;
         break;
     case 2:
@@ -580,13 +620,27 @@ void SourceVisuals::entity(Entity &e) {
         liftReach_ = CraftReach;
         liftProgress_ = std::min(float(std::abs(player_.transitionTicks)) / 100.f, 1.f);
         if (player_.transitionTicks < 0) {
+            // Three sequences share this branch: the exit at a stage clear
+            // (reverse, -1 to -100), the warp-in (-50 to 0) and a power-up
+            // collection (-20 to 0, flag 128 set, the craft still in play).
+            const bool leaving = player_.reverseTransition,
+                       collecting = !leaving && (e.flags & 128u);
+            if (!leaving) {
+                liftAssemble_ = true;
+                liftProgress_ = std::min(
+                    float(-player_.transitionTicks) / (collecting ? 20.f : 50.f), 1.f);
+            }
             {
                 // The core flies off the playfield with the pieces, all the way
                 // to the class's reach (and back onto it as the craft warps in).
+                // Collecting a power-up leaves it on the playfield: the craft is
+                // still in play there, and the pointer runs to it.
                 const auto first = canvas_.draws().size();
                 sprite(111, pixel(e.x), pixel(e.y), packOriginalColor(color(10)));
-                const float t = liftProgress_ / .15f;
-                canvas_.vrLiftSince(first, 1.f - std::exp(-t * t));
+                const float t = leaving ? liftProgress_ / .15f : liftProgress_ / .3f;
+                canvas_.vrLiftSince(first, collecting ? 0.f : 1.f - std::exp(-t * t));
+                if (collecting)
+                    canvas_.vrCraftSince(first);
             }
             const int x = e.x, y = e.y;
             for (int i = 1; i < 8; ++i) {
@@ -625,6 +679,7 @@ void SourceVisuals::entity(Entity &e) {
         }
         liftReach_ = 0;
         liftProgress_ = -1;
+        liftAssemble_ = false;
         break;
     case 10: {
         int animation = frame_ & 7;

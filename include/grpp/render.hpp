@@ -17,9 +17,11 @@ enum class HudAnchor { None, BottomLeft, BottomRight, TopRight, BottomCenter };
 // VR diorama only: which layer a draw belongs to. Gameplay bodies stay on the
 // playfield; effects come forward off it, each in its own size class (small,
 // medium, large), each particle at its own depth (Draw::vrLift); Screen is
-// screen-space text (announcements) that goes on the HUD plane. The flat
+// screen-space text (announcements) that goes on the HUD plane; Trail is the
+// craft's trail of followers, rising toward the viewer with age. The flat
 // renderers ignore it.
-enum class VrLayer : uint8_t { Play, Effect1, Effect2, Effect3, Screen };
+enum class VrLayer : uint8_t { Play, Effect1, Effect2, Effect3, Screen, Trail };
+#define GRPP_VR_TRAIL_LAYER 1
 struct Draw {
     int sheet = -1;
     Rect source{};
@@ -53,6 +55,8 @@ struct Draw {
     // (its class's full reach), from presentation data only (its spread from the
     // burst's origin, its place along a line). Beams carry one per endpoint.
     float vrLift = 0, vrLiftEnd = 0;
+    // VR diorama only: the craft itself, which the in-play pointer runs to.
+    bool vrCraft = false;
 };
 // Only the noninteractive procedural background is eligible for resampling.
 struct DecorativeGrid {
@@ -160,6 +164,10 @@ class Canvas {
     const PlayfieldBounds &playfield() const { return playfield_; }
     void playfield(const PlayfieldBounds &bounds) { playfield_ = bounds; }
     void markDecorativeLast() { draws_.back().decorative = true; }
+    void vrCraftSince(size_t first) {
+        for (size_t i = first; i < draws_.size(); ++i)
+            draws_[i].vrCraft = true;
+    }
     void vrLayerSince(size_t first, VrLayer layer) {
         for (size_t i = first; i < draws_.size(); ++i)
             draws_[i].vrLayer = layer;

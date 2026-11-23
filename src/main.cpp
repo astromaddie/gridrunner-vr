@@ -464,12 +464,14 @@ int run(const Options &opt) {
             [](const char *name) { return reinterpret_cast<void *>(SDL_GL_GetProcAddress(name)); });
         SDL_Log("[vr] eye renderer: diorama, deck %.2f m away at %.2f m, %.2f m wide, depth %.2f, "
                 "pitch %.1f deg, tunnel forward %.2f, effects forward %.2f m (x%.2f, x%.2f), "
-                "near fade %.2f m",
+                "near fade %.2f m, trail forward %.2f m, pointer in play %d (pulse %.2f)",
                 double(vrPlacement.deckDistance), double(vrPlacement.deckHeight),
                 double(vrPlacement.deckWidth), double(vrPlacement.deckDepthScale),
                 double(vrPlacement.deckPitch), double(vrPlacement.tunnelForward),
                 double(vrPlacement.effectForward), double(vrPlacement.effectMedium),
-                double(vrPlacement.effectSmall), double(vrPlacement.nearFade));
+                double(vrPlacement.effectSmall), double(vrPlacement.nearFade),
+                double(vrPlacement.trailForward), int(vrPlacement.pointerInPlay),
+                double(vrPlacement.pointerPulse));
     }
     grpp::vr::EyeRenderer *eyeRenderer = vrDiorama ? static_cast<grpp::vr::EyeRenderer *>(vrDiorama.get())
                                                    : eyeRendererOwner.get();
@@ -482,6 +484,8 @@ int run(const Options &opt) {
     sfvr_view_button vrViewButton{};
     float vrLastHitX = -1, vrLastHitY = -1;
     bool vrFocused = false;
+    grpp::vr::SoundPulse vrPulse;
+    double vrPulseSeconds = -1;
 #else
     if (!SDL_GL_SetSwapInterval(0))
         throw std::runtime_error("Native input clock requires nonblocking swap: " +
@@ -1699,13 +1703,19 @@ int run(const Options &opt) {
                 layout.pointerOnHud = world && s.paused;
                 vrDiorama->source(s.canvas, s.reference, decorativeOffset, layout);
             }
-        }, [&](const grpp::vr::FrameTiming &) {
-            // The pointer, from the aim pose synced at this frame's display time. It
-            // shows in menus, pause and the frontend; in live play the craft is the
-            // cursor and fire is automatic, so a beam would only cover the action.
+        }, [&](const grpp::vr::FrameTiming &timing) {
+            // The pointer, from the aim pose synced at this frame's display time. In
+            // menus, pause and the frontend it points at the deck; in live play it
+            // runs to the craft (pointer_in_play), pulsing with the game's sound.
             grpp::vr::PointerState pointerState;
             pointerState.aim = vrHost->pad().aim;
-            pointerState.visible = vrHost->pad().aimValid && (!s.playing() || s.paused);
+            pointerState.toCraft = s.playing() && !s.paused;
+            pointerState.visible = vrHost->pad().aimValid;
+            pointerState.pulse = vrPulse.step(audio ? audio->level() : 0.f,
+                                              vrPulseSeconds < 0 ? 0.f
+                                                                 : float(timing.displaySeconds -
+                                                                         vrPulseSeconds));
+            vrPulseSeconds = timing.displaySeconds;
             eyeRenderer->pointer(pointerState);
         });
         ++rendered;
