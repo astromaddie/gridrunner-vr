@@ -140,7 +140,7 @@ state or a random stream for it; `vr_world_isolation` still passes.
   life, which gives the burst volume without any frame-to-frame jitter.
 - Reach in px (63% of the way): shatter 8, rings 24, rewards 12, so a burst is clearly
   off the deck within its first few frames. Share is 0.6 to 1.
-- The craft's own sequences (death, exit, warp-in) don't use spread: lift by spread made
+- The craft's own sequences (death, exit) don't use spread: lift by spread made
   its pieces fan out in a neat V. Each piece has its own profile, hashed from its place in
   the craft and fixed for its life, run on the sequence's progress (|transition ticks| /
   100): a quarter stay low (0.1 to 0.35 of the reach), the rest go 0.45 to 1, each starts
@@ -148,6 +148,28 @@ state or a random stream for it; `vr_world_isolation` still passes.
   rises all the way to the reach over about 30 frames of the exit (and settles back onto
   the deck through a warp-in), and it isn't cut out of the HUD's rectangles, so a centred
   announcement can't punch a hole in the ship; the text is drawn over it.
+- The warp-in and a power-up collection run the other way: the pieces converge onto the
+  craft, so each piece starts in the air and lands. They share drawing 9's negative branch
+  with the exit; the exit is the reverse transition, a collection has the craft's flag 128
+  set (and lasts 20 ticks), the warp-in neither (50 ticks). Each piece gets the same spread
+  of heights as the break-up (a quarter 0.1 to 0.35 of the reach, the rest 0.45 to 1),
+  starts at 75% or more of it, and comes down over 20 to 60% of the sequence, landing with
+  zero slope somewhere in its last 30%. So the craft assembles out of the air in front of
+  you a piece at a time and is whole on the deck at the end. The warp-in's core comes down
+  over its last 30%. A collection's core stays on the deck: the craft is still in play
+  there, and before this it jumped 0.75 m toward you for every power-up.
+- Shattered enemies use the same per-piece profiles over the shatter's life (its scale runs
+  0 to 65536 in 32 ticks) instead of their spread, which made a cone like the craft's V.
+- The craft's trail: the followers behind it (drawing 0, one silhouette every 4 ticks back
+  along its path, sheep power minus one of them, so up to 8) rise toward you with age,
+  `deck_trail_forward` * (1 - exp(-(age / 14)^1.5)), age in game updates (4 a follower):
+  a third of the reach at 8, 70% at 16, 97% at the oldest (32), bending up like a plume and
+  visible even with one or two followers. The followers still fire from their places on
+  the deck, so a lifted follower's shots start a little below it. A follower's age is fixed by its place
+  in the trail, so its height never moves frame to frame, and it doesn't jump when the
+  sheep power changes. The craft itself stays on the deck. They're their own layer
+  (`VrLayer::Trail`), depth-tested and written like effect sprites and held out of the HUD
+  like them. `deck_trail_forward` 0 puts them back on the deck.
 - The sheepiezapper's bolt arcs toward you: each beam endpoint at 4t(1 - t) * 0.5 by its
   place t along the line from the craft to the target, so both ends stay on the deck and
   the middle comes out 35 cm. The target spark sits at its end, on the deck.
@@ -189,9 +211,29 @@ dot 1/2). Lifted sprites (effects, HUD) write the eye's depth while they're draw
 near, with empty texels discarded; beams don't, since they're light rather than surfaces.
 The pointer is drawn after the phosphor resolve and samples that depth.
 
-It shows in menus, pause and the other frontend screens. In live play it's hidden: the craft
-already sits where you point, fire is automatic so the trigger isn't used, and a beam across
-the playfield would cover the action you're aiming at.
+It shows in menus, pause and the other frontend screens as above. In live play it runs from
+the hand to the craft instead (`pointer_in_play`, on by default): the craft sits where you
+point, so the beam is a tether rather than a cursor, and there's no dot (the craft is where
+it lands).
+
+- Colour: a hue that goes once round the colour wheel every 6 s (a cosine palette, RGB 120
+  degrees apart), lifted a quarter of the way to white like a phosphor line's core. It
+  sweeps slowly and never flashes.
+- Fade: full strength from 8% of the way out of the hand until 35 cm before the craft, then
+  down to nothing, ending 3 cm short, so the craft is never covered. It fades in and out
+  over 0.2 s as the craft appears and goes (warp-in, death), held where it was last seen.
+- Depth: the same in-eye rule as the menu pointer. It's depth-tested against the lifted
+  sprites (effects, the trail, the HUD) and shows at 1/4 where they cover it. It ends at
+  the craft on the deck, so it never crosses a surface.
+- Sound: `Audio::render` keeps the RMS of each block it mixes (both channels, after the
+  clip; the device asks for 5 to 21 ms at a time) in an atomic, and the host reads it once
+  per XR frame into `SoundPulse`: -26 dB is 0 and -10 dB is 1, rising with a 50 ms time
+  constant and falling with 350 ms. The beam's light is 0.55 + 0.45 * `pointer_pulse` *
+  pulse, so at the default 0.6 it moves between 0.55 and 0.82 of full, and at the most
+  (1.0) between 0.55 and 1.0. Photosensitivity: it never goes dark (the floor is 0.55),
+  the 350 ms release keeps big swings to about 1.5 a second at most, which is under the 3 a
+  second flash limit, and it's one 3 px line, a tiny part of the view. The mixed level is
+  ahead of what you hear by the device buffer (10 to 40 ms), which reads as in time.
 
 ## Key map
 
@@ -210,6 +252,9 @@ overrides. `DioramaPlacement::applyEnvironment` reads them; `repair` clamps them
 | `deck_effect_medium` | `GRPP_VR_DECK_EFFECT_MEDIUM` | 0.55 | 0-1 | Shatters and reward bursts, as a share of `deck_effect_forward` |
 | `deck_effect_small` | `GRPP_VR_DECK_EFFECT_SMALL` | 0.3 | 0-1 | Impact rings and the companion burst, as a share of `deck_effect_forward` |
 | `deck_near_fade` | `GRPP_VR_DECK_NEAR_FADE` | 0.4 m | 0.3-1.5 | Nothing in front of the deck is left by this distance from the eye |
+| `deck_trail_forward` | `GRPP_VR_DECK_TRAIL_FORWARD` | 0.25 m | 0-1, and 10 cm behind the near fade | How far the oldest follower in the craft's trail rises toward you; 0 keeps the trail on the deck. Experimental |
+| `pointer_in_play` | `GRPP_VR_POINTER_IN_PLAY` | 1 | 0 or 1 | In live play the pointer runs from the hand to the craft; 0 hides it in play, as before |
+| `pointer_pulse` | `GRPP_VR_POINTER_PULSE` | 0.6 | 0-1 | How much the play pointer's light follows the game's sound: light 0.55 + 0.45 * this * level |
 
 The HUD lift (14 cm) and the background gap (5 cm) are constants in `DioramaPlacement`,
 not keys. The old `deck_effect_lift` (`GRPP_VR_DECK_EFFECT_LIFT`, the top of three flat
@@ -224,10 +269,11 @@ given, so an old 0.12 means the craft's particles reach 12 cm.
 | GPU grid marker (sheet -4) | Atlas draw | Not used; compact 3 replaces it |
 | Stars (star span, sheet -3, splash) | Screen-space dots | At `12 z / 2^24` (the game projects by 1/z, so z is the true depth); behind, through the panel at ratio 2.5 like the grid, and in front of it; kept a canvas beyond each edge |
 | Glyphs from depth (`glyphTrail`, sheet -3, `depth` > 0): arriving waves, the warp-in, score and reward glyphs | Projected dots | At `scale / 4096`: behind when above 1, in front when below (score glyphs start near you and fly away into the tunnel) |
+| The craft's trail (drawing 0's followers) | Silhouettes | `VrLayer::Trail`: each follower lifted by its age, up to `deck_trail_forward` |
 | Ship (drawing 0), primary shots (2), secondary shots (15), pickups and heads (3), bodies (6), enemy shots and chain shots (10), companion (13), spawner stars (11), world grid cells and lasers | Screen-space sprites and beams | On the deck: one gameplay plane, so hits read right |
 | Impact rings (drawing 12: hit enemies, destroyed pods), companion burst (13 at scale >= 1) | As above | Small effects (`VrLayer::Effect1`), each cross at its own depth by radius |
-| Shattered enemies (drawing 1), reward bursts (5, no constructor in this source yet) | As above | Medium effects, each fragment or cross by its spread |
-| The craft breaking up, leaving at a stage clear or warping in (drawing 9), the sheepiezapper lightning and target spark (HUD pass) | As above | Large effects: fragments by spread, the bolt in an arc; drawing 9 no longer stops at the old view's edges |
+| Shattered enemies (drawing 1), reward bursts (5, no constructor in this source yet) | As above | Medium effects: shatter fragments on per-piece profiles over the shatter's life, reward crosses by spread |
+| The craft breaking up, leaving at a stage clear, warping in or collecting a power-up (drawing 9), the sheepiezapper lightning and target spark (HUD pass) | As above | Large effects: per-piece profiles (rising for the death and exit, landing for the warp-in and a collection), the bolt in an arc; a collection's core stays on the deck; drawing 9 no longer stops at the old view's edges |
 | Death and revival announcements (drawing 16), stage intro text, the warp-out sprite | Screen space | Screen text (`VrLayer::Screen`): centred on the deck, on the HUD plane |
 | HUD (`hudAnchor` set) | Screen anchors | At the world deck's edges by anchor, on the HUD plane, unclipped, world-locked |
 | Pause menu, game over prompt | Centred overlay | Screen text on the HUD plane over the frozen world |
@@ -295,6 +341,7 @@ carry the disparity.
 | More in front, no phone edge | 2026-11-23 `vr-more-forward` | Same bench before and after (`seq-*`, `side-near-p00`, `top-p00`, `world-p00-yaw0`). The craft's sequences followed every 3 ticks: death (stage 8) 0 pieces past the old 240x320 view before, 36,668 after (up to 396 a frame, 1104 px past it); exit (stage 1, the stage clear) 0 before, 95,358 after (up to 437 a frame, 1280 px, the margin); warp-in 0 before, 23,492 after. Lift over each sequence, median/90%/max: death 0.12/0.30/0.57 m before, 0.57/0.81/0.90 after; exit 0.18/0.37/0.59 before, 0.67/0.84/0.90; warp-in 0.17/0.32/0.57 before, 0.63/0.83/0.90. The bench's `craft-breakup` moment (12 ticks into the warp-in) median 0.24 to 0.69 m. Shatter 36 ticks in: median 0.11 to 0.29 m, max 0.18 to 0.37; rings median 0.12-0.15 to 0.19-0.23, max 0.20 to 0.27. Nearest effect 0.60 m from the eye (near fade 0.4), its disparity 115.19 px, expected 115.20, +69.10 px crossed. Beams in front at the busy moment 1,804 to 4,294 (all beams 55,676 to 57,714); nearest grid in front 1.24 to 0.67 m, splash stars to 0.44 m. Crossing at ratio 2.5: 0.45 mm step, 0.462 m per ratio behind vs 0.450 in front; 9 crossings in 300 ticks, largest step 9.4 mm against 12.5 mm elsewhere. Pointer under a 12 cm effect still x0.50/x0.25. llvmpipe, one run each, same machine: whole world pitch 0 59.2/64.7 to 62.3/67.4 ms per eye (1.05x/1.04x), pitch 45 66.5/73.6 to 72.8/78.2 (1.09x/1.06x), warp-in moment 40.5/43.4 to 46.4/49.0 (1.15x/1.13x), the panning view 57.1 to 61.7; CPU build 3.70 to 4.02 ms. Frame, forced run, `--play`: the headset was awake and facing away from the deck (both builds' dumps black), so its 0.55/0.53 to 0.58/0.54 ms per eye isn't a content cost; the render thread's CPU build went 4.37 to 5.00 ms (thread 5.0 to 5.6 ms of 8.33) | |
 | Craft cloud, core flies off | 2026-11-23 `vr-craft-burst` | Same bench before and after, `seq-*-top` (45 degrees down from above the seat) and `seq-*-side` (53 degrees from the right): the death's pieces made a sharp V before and a scattered cloud after. Per-frame correlation of a piece's lift with its sideways distance from the craft: death 0.74 to 0.05, exit 0.37 to 0.01, warp-in 0.50 to 0.01. Lift median/90%/max over the sequences: death 0.57/0.81/0.90 to 0.26/0.74/0.90 m, exit 0.67/0.84/0.90 to 0.43/0.79/0.90, warp-in 0.63/0.83/0.90 to 0.21/0.69/0.90. Core lift every 30 ticks of the exit: 25, 37, 41, 43, 44, 45 cm and held at 45 before; 9, 32, 57, 75, 84, 88, 90 and held at 90 after. Nearest effect 0.60 m from the eye. Beam counts and llvmpipe times unchanged (57,714 beams, 59.8/65.4 against 64.0/69.2 ms per eye in one run each) | |
 | Enhanced artwork, flat against VR | 2026-11-23 `vr-enhanced-parity` | `grpp_vr_compare`, flat 720x960 against the design eye, same moment. Light VR/flat: splash x0.98, title x0.97, about menu x0.96, level select x1.20 before the panel HUD fix and x0.95 after; orange menu text 244.8/100.7/4.2 in both. What's left on panels is the stars (far stars fade over the last quarter of their travel in VR) and the mipmapped artwork; the tunnel off changes nothing (x0.96 to x0.97). Line width across one beam: 3.13 px in both, 0.100 degrees. The grid, same lattice: light x1.02. Busy moment and death: VR x0.84 and x1.02, from the whole world (grid from the centred camera, HUD at the world's edges, announcements centred on the world, effects lifted). Play beams and content hash unchanged on the bench (57,714, 7baace1dbbad2100); llvmpipe 59.1/65.2 against 60.8/65.5 ms per eye, one run each. Frame, forced runs, `--play`, same booking, headset awake but facing off the deck: `gpu_eye` 1.26/1.55 before, 1.27/1.56 after | |
+| Trail, converging sequences, shatter profiles, play pointer | 2026-11-24 `vr-trails-pointer` | Bench round (`round-trails.txt`; the session chases power-ups so the craft collects some). Trail at sheep power 2: the follower 9 cm up (3.6 before the curve change, 0 flat), no change frame to frame over 30 ticks, nearest 1.41 m from the eye. Warp-in median/90%/max 0.21/0.69/0.90 m before, 0.22/0.70/0.90 after, piece median every 12 ticks 59 down to 0 in both (the old exit profile run backwards already landed the pieces; now each piece has its own landing time). Power-up collection 0.24/0.70/0.90 m, piece median 57, 54, 46, 38, 26, 15, 6, 1, 0 cm every 12 ticks, core 0 cm the whole way (it used to sit at 75 cm). Shatter median every 12 ticks 11, 21, 28, 30 ... 38 cm before, 3, 14, 24, 30 ... 32 after, max 0.47 to 0.48 m. Nearest effect 0.60 m (near fade 0.4). Play pointer: hue sweeps red, magenta, blue, cyan, green, yellow over 0 to 5 s; light added along the beam 334 at 30 to 70% of the way, 269 at 80%, 94 at 90%, 25 at 95%, 0 at 99%; faint across a 45 cm lifted block. Sound pulse over the game's own sounds through the real mixer (`audio-trace.txt`): light 0.69 while firing, 0.77 just after the death, 0.63 in the tail after, top 0.80, largest change in one frame 0.022. Busy moment content hash unchanged (d9ef9d76eeb0c410). Frame, forced runs in one booking, headset awake, `--play`, trail and play pointer off/on by key: `gpu_eye` 2.67-2.84/2.92-3.16 and 2.14-2.33/2.20-2.42 off, 2.23-2.37/2.34-2.45 and 0.71-0.76 on (the last facing away), so the spread is where the headset faced, not the change | |
 
 Run the bench: `grpp_vr_bench <assets> <output dir>` from a `-DGRPP_VR=ON -DBUILD_TESTING=ON`
 build (needs zlib for the PNG writer). It plays stage 8 to its busiest mid-wave moment,
