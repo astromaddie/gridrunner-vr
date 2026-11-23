@@ -58,8 +58,17 @@ also work, since an ARM64 Android build already exists.
     (`SDL_GL_SetSwapInterval(0)`), and WSLg's GL refuses it. Not a code problem;
     they need a real display.
 
+## VR presentation (decided 2026-11-23)
+
+A depth diorama. The playfield stands about 1.5 m in front of you, with the grid
+planes and stars stacked behind it at their own depths and enemies flying out of
+the distance in stereo. Its pitch is a setting: 0° is upright, and tilting it back
+lays the whole diorama down like a table, for trying a tilted deck later. The ship
+follows where the controller points on the playfield, like touch Control 1.
+
+`include/grpp/vr_view.hpp` is the seam between the VR host and the renderer.
+
 ## Open
 
-- VR presentation (screen, depth diorama or tilted deck). The user decides.
 - ARM64 cross build, OpenXR host, first two-eye probe on the Frame.
 - Beam renderer cost at about 2160² per eye, times two, on the Adreno 750.
