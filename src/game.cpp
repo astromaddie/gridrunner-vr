@@ -678,6 +678,10 @@ Canvas Game::worldCanvas() {
         EffectRandom effects(nativeVisualEffects_);
         SourceVisuals visual(result, assets_, player, random, effects);
         visual.frame(nativeVisualFrame_, nativeVisualPhase_);
+        // Nothing stops at the world's edge: effects there fly on past it (the
+        // diorama still clips what's on the deck to the deck).
+        const int margin = std::max(width, height);
+        visual.clipMargin(margin);
         const auto drawEnd = phase_ == GamePhase::GameOver ? 101u : 116u;
         for (size_t slot = 0; slot < drawEnd; ++slot) {
             if (!pool_.at(slot).behavior)
@@ -704,6 +708,10 @@ Canvas Game::worldCanvas() {
                 auto localPlayer = player_;
                 SourceVisuals localVisual(local, assets_, localPlayer, random, effects);
                 localVisual.frame(nativeVisualFrame_, nativeVisualPhase_);
+                // The source clips these to the phone-sized view. Here the view is
+                // one window on the world, so the craft's break-up and its exit
+                // keep flying across the whole world and a world beyond it.
+                localVisual.clipMargin(2 * margin);
                 localVisual.entity(entity);
                 // Announcements are screen text: centre them. The rest follow the camera.
                 if (entity.drawing == 16)

@@ -42,11 +42,12 @@ float burstLift(float spread, float reach, uint32_t key) {
     key ^= key >> 15;
     key *= 0x846ca68bu;
     key ^= key >> 16;
-    const float share = .55f + .45f * float(key & 1023u) / 1023.f;
+    const float share = .6f + .4f * float(key & 1023u) / 1023.f;
     return (1.f - std::exp(-spread / reach)) * share;
 }
-// Spread (logical px) at which a class is 63% of the way to its full reach.
-constexpr float ShatterReach = 24, RewardReach = 32, CraftReach = 150, RingReach = 64;
+// Spread (logical px) at which a class is 63% of the way to its full reach. Short
+// enough that a burst is visibly off the deck within its first few frames.
+constexpr float ShatterReach = 8, RewardReach = 12, CraftReach = 40, RingReach = 24;
 } // namespace
 namespace {
 int mag(int x) { return x < 0 ? sub32(0, x) : x; }
@@ -55,7 +56,8 @@ uint32_t SourceVisuals::color(int index, float offset) const {
     return cycleColor(original::cycles.at(size_t(index)), phase_ + offset);
 }
 void SourceVisuals::pixel(int x, int y, uint16_t c) {
-    if (x >= 0 && x < canvas_.width() && y >= 0 && y < canvas_.height()) {
+    const int m = clipMargin_;
+    if (x >= -m && x < canvas_.width() + m && y >= -m && y < canvas_.height() + m) {
         const auto first = canvas_.draws().size();
         canvas_.rawFill({x, y, 1, 1}, c);
         canvas_.referenceOnlySince(first);
@@ -65,7 +67,8 @@ void SourceVisuals::pixel(int x, int y, uint16_t c) {
     }
 }
 void SourceVisuals::cross(int x, int y, uint16_t c) {
-    if (x > 0 && x < (canvas_.width() - 1) && y > 0 && y < (canvas_.height() - 2)) {
+    const int m = clipMargin_;
+    if (x > -m && x < (canvas_.width() - 1) + m && y > -m && y < (canvas_.height() - 2) + m) {
         auto first = canvas_.draws().size();
         if (frame_ & 1) {
             pixel(x, y - 1, c);
@@ -144,18 +147,19 @@ void SourceVisuals::sprite(int id, int x, int y, uint16_t foreground) {
     const auto &s = assets_.sprite(size_t(id));
     int left = x - (s.width >> 1) + offsetX_, top = y - (s.height >> 1) + offsetY_, sx = s.x,
         sy = s.y, w = s.width, h = s.height;
-    if (left < 0) {
-        sx -= left;
-        w += left;
-        left = 0;
+    const int m = clipMargin_;
+    if (left < -m) {
+        sx -= left + m;
+        w += left + m;
+        left = -m;
     }
-    if (top < 0) {
-        sy -= top;
-        h += top;
-        top = 0;
+    if (top < -m) {
+        sy -= top + m;
+        h += top + m;
+        top = -m;
     }
-    w = std::min(w, (canvas_.width() - 1) - left);
-    h = std::min(h, (canvas_.height() - 1) - top);
+    w = std::min(w, (canvas_.width() - 1 + m) - left);
+    h = std::min(h, (canvas_.height() - 1 + m) - top);
     if (w > 0 && h > 0) {
         canvas_.image(s.sheet, {sx, sy, w, h}, float(left), float(top), float(w), float(h),
                       {true, foreground, 0});
@@ -302,18 +306,19 @@ void SourceVisuals::transformed(Entity &e, bool world, bool fixed) {
             const int restX = dx - baseX - offsetX_, restY = dy - baseY - offsetY_;
             int sx = s.x + x, sy = s.y + y, w = std::min(t.tileWidth, s.width - x),
                 h = std::min(t.tileHeight, s.height - y);
-            if (dx < 0) {
-                sx -= dx;
-                w += dx;
-                dx = 0;
+            const int m = clipMargin_;
+            if (dx < -m) {
+                sx -= dx + m;
+                w += dx + m;
+                dx = -m;
             }
-            if (dy < 0) {
-                sy -= dy;
-                h += dy;
-                dy = 0;
+            if (dy < -m) {
+                sy -= dy + m;
+                h += dy + m;
+                dy = -m;
             }
-            w = std::min(w, (canvas_.width() - 1) - dx);
-            h = std::min(h, (canvas_.height() - 1) - dy);
+            w = std::min(w, (canvas_.width() - 1 + m) - dx);
+            h = std::min(h, (canvas_.height() - 1 + m) - dy);
             if (w > 0 && h > 0) {
                 canvas_.image(s.sheet, {sx, sy, w, h}, float(dx), float(dy), float(w), float(h));
                 canvas_.identifySpriteLast(e.sprite);
@@ -558,7 +563,7 @@ void SourceVisuals::entity(Entity &e) {
                 const auto first = canvas_.draws().size();
                 sprite(111, pixel(e.x), pixel(e.y), packOriginalColor(color(10)));
                 canvas_.vrLiftSince(first,
-                                    .3f * (1.f - std::exp(float(player_.transitionTicks) / 12.f)));
+                                    .5f * (1.f - std::exp(float(player_.transitionTicks) / 6.f)));
             }
             const int x = e.x, y = e.y;
             for (int i = 1; i < 8; ++i) {

@@ -29,6 +29,11 @@ class SourceVisuals {
         offsetX_ = x;
         offsetY_ = y;
     }
+    // VR world view only: sprites, fragments and crosses are kept this many
+    // pixels past the canvas edges instead of stopping at them, so effects fly
+    // on across the whole world. Presentation only; 0 (the default) is the
+    // source's own clipping.
+    void clipMargin(int pixels) { clipMargin_ = std::max(0, pixels); }
     void entity(Entity &entity);
     void sprite(int id, int x, int y, uint16_t foreground = 0);
     void beamSprite(int id, int x, int y, uint16_t foreground = 0);
@@ -73,7 +78,7 @@ class SourceVisuals {
     PlayerState &player_;
     GameRandom &random_;
     EffectRandom &effects_;
-    int frame_ = 0, offsetX_ = 0, offsetY_ = 0;
+    int frame_ = 0, offsetX_ = 0, offsetY_ = 0, clipMargin_ = 0;
     float phase_ = 0;
 };
 } // namespace grpp
