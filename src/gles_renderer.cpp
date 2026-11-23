@@ -1,6 +1,7 @@
 #include "gles_renderer.hpp"
 #include "beam_renderer.hpp"
 #include "grpp/background.hpp"
+#include "grpp/enhanced_artwork.hpp"
 #include "grpp/expanded_presentation.hpp"
 #include "grpp/original_overscan.hpp"
 #include "grpp/phosphor.hpp"
@@ -192,38 +193,19 @@ GlesRenderer::GlesRenderer(SDL_Window *window, const Assets &assets) : window_(w
     glGenFramebuffers(1, &rotationFramebuffer_);
     reloadPages(assets);
     // Presentation-only RGBA artwork bypasses the source RGB565 pages and prescale.
-    constexpr std::array<const char *, ArtworkCount> artworkFiles{
-        "enhanced-title.tga", "enhanced-title-aof.tga", "enhanced-splash.tga",
-        "enhanced-got-you.tga", "enhanced-level-up.tga", "enhanced-sheepie-save.tga",
-        "enhanced-level-arrow.tga"};
+    static_assert(size_t(ArtworkCount) == EnhancedArtworkCount &&
+                  int(LevelArrow) == int(EnhancedArtwork::LevelArrow));
     for (size_t i = 0; i < artworkTextures_.size(); ++i) {
-        const auto path = assets.root() / artworkFiles[i];
-        if (!std::filesystem::exists(path))
+        ArtworkImage image;
+        if (!loadEnhancedArtwork(assets.root(), EnhancedArtwork(i), image))
             continue;
-        std::ifstream in(path, std::ios::binary);
-        std::array<unsigned char, 18> header{};
-        in.read(reinterpret_cast<char *>(header.data()), header.size());
-        const int w = header[12] | (header[13] << 8), h = header[14] | (header[15] << 8);
-        if (!in || header[1] || header[2] != 2 || header[16] != 32 || header[17] != 0x28 || w < 1 ||
-            h < 1 || w > 4096 || h > 4096)
-            throw std::runtime_error("Invalid Enhanced artwork: " + path.string());
-        in.ignore(header[0]);
-        std::vector<Rgba> pixels(size_t(w) * h);
-        in.read(reinterpret_cast<char *>(pixels.data()), std::streamsize(pixels.size() * 4));
-        if (!in)
-            throw std::runtime_error("Truncated Enhanced artwork: " + path.string());
-        for (auto &p : pixels) {
-            std::swap(p.r, p.b);
-            p.r = uint8_t((unsigned(p.r) * p.a + 127) / 255);
-            p.g = uint8_t((unsigned(p.g) * p.a + 127) / 255);
-            p.b = uint8_t((unsigned(p.b) * p.a + 127) / 255);
-        }
         glGenTextures(1, &artworkTextures_[i]);
         glBindTexture(GL_TEXTURE_2D, artworkTextures_[i]);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, image.width, image.height, 0, GL_RGBA,
+                     GL_UNSIGNED_BYTE, image.pixels.data());
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-        artworkSizes_[i] = {w, h};
+        artworkSizes_[i] = {image.width, image.height};
     }
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_CULL_FACE);
@@ -538,13 +520,7 @@ void GlesRenderer::present(const Canvas &sourceCanvas, const Assets &assets, boo
         flush();
         clip(draw.direct || draw.sheet == -2);
         float u0 = 0, v0 = 0, u1 = 1, v1 = 1;
-        const Artwork artwork = draw.titleLogo          ? (assets.arse() ? AofTitle : StandardTitle)
-                                : draw.levelSelectArrow ? LevelArrow
-                                : draw.spriteId == 0    ? Splash
-                                : draw.spriteId == 256  ? GotYou
-                                : draw.spriteId == 248  ? LevelUp
-                                : draw.spriteId == 249  ? SheepieSave
-                                                       : NoArtwork;
+        const Artwork artwork = Artwork(int(enhancedArtworkFor(draw, assets.arse())));
         const bool enhancedArtwork =
             !reference && artwork != NoArtwork && artworkTextures_[size_t(artwork)];
         const bool mirrorArrow = enhancedArtwork && draw.levelSelectArrow && draw.spriteId == 3;

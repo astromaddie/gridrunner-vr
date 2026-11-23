@@ -302,6 +302,10 @@ if(GRPP_VR AND GRPP_BUILD_APP)
     if(BUILD_TESTING AND NOT ANDROID AND ZLIB_FOUND)
         add_executable(grpp_vr_bench tests/vr_diorama_bench.cpp)
         target_link_libraries(grpp_vr_bench PRIVATE grpp_vr_renderer SDL3::SDL3 ZLIB::ZLIB)
+        # Flat Enhanced against a VR eye, same moments (side-by-side images).
+        add_executable(grpp_vr_compare tests/vr_flat_compare.cpp)
+        target_link_libraries(grpp_vr_compare PRIVATE grpp_vr_renderer grpp_presentation SDL3::SDL3
+                                                      ZLIB::ZLIB)
     endif()
 endif()
 
