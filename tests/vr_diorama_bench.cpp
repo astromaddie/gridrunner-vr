@@ -333,7 +333,10 @@ int main(int argc, char **argv) {
                     if (d.referenceOnly)
                         continue;
                     effects += d.vrLayer >= VrLayer::Effect1 && d.vrLayer <= VrLayer::Effect3;
-                    forward += d.sheet == -3 && !d.decorative && d.depth > 0 && d.depth < 1;
+                    // Inside the world only, so the moment chosen doesn't depend on
+                    // how far past its edges the world view draws.
+                    forward += d.sheet == -3 && !d.decorative && d.depth > 0 && d.depth < 1 &&
+                               d.x >= 0 && d.y >= 0 && d.x <= c.width() && d.y <= c.height();
                 }
                 return std::pair<size_t, size_t>{effects, forward};
             };
@@ -575,6 +578,123 @@ int main(int argc, char **argv) {
                 }
             }
 
+            // The craft's own sequences (drawing 9) across the whole world: its
+            // death, its exit at a stage clear and its warp-in, followed frame by
+            // frame. For each, how far its pieces get past the old phone-sized
+            // view (240x320 at the camera) and how far they come forward.
+            {
+                bench.renderer.placement(base);
+                struct Sequence {
+                    const char *name;
+                    int start = 0;
+                };
+                Sequence sequences[3]{{"death"}, {"exit"}, {"warp-in"}};
+                // The exit needs a stage clear: stage 1 gets there in this session
+                // when stage 8 doesn't.
+                int exitStage = 8;
+                for (int stage : {8, 1}) {
+                    auto g = makeGame();
+                    if (stage != 8)
+                        g->start(stage);
+                    int previous = 0;
+                    bool reverse = false;
+                    for (int tick = 1; tick <= 40000 && !sequences[1].start; ++tick) {
+                        g->step(input(tick));
+                        const auto &pl = g->player();
+                        const int now = pl.transitionTicks;
+                        // A new sequence: the transition starts, changes direction or
+                        // changes kind.
+                        if (tick > 300 && now != 0 &&
+                            (previous == 0 || (now > 0) != (previous > 0) ||
+                             pl.reverseTransition != reverse)) {
+                            auto &q = now > 0 ? sequences[0]
+                                      : pl.reverseTransition ? sequences[1]
+                                                             : sequences[2];
+                            if (!q.start && (stage == 8 || &q == &sequences[1])) {
+                                q.start = tick;
+                                if (&q == &sequences[1])
+                                    exitStage = stage;
+                            }
+                        }
+                        previous = now;
+                        reverse = pl.reverseTransition;
+                        if (stage == 8 && tick >= 14000)
+                            break;
+                    }
+                }
+                for (const auto &q : sequences) {
+                    if (!q.start) {
+                        std::printf("[vr-bench] sequence %s: not reached in this session\n",
+                                    q.name);
+                        continue;
+                    }
+                    const int stage = &q == &sequences[1] ? exitStage : 8;
+                    auto g = makeGame();
+                    if (stage != 8)
+                        g->start(stage);
+                    for (int tick = 1; tick < q.start - 1; ++tick)
+                        g->step(input(tick));
+                    int frames = 0, outside = 0, worstOutside = 0, shots = 0;
+                    float farthest = 0; // px past the old view's edge
+                    std::vector<float> lifts;
+                    for (int k = 0; k <= 1400; ++k) {
+                        g->step(input(q.start - 1 + k));
+                        if (g->player().transitionTicks == 0 && k > 1)
+                            break;
+                        if (k % 3)
+                            continue;
+                        g->renderNative(false, false);
+                        const Canvas c = g->worldCanvas();
+                        const float vx = float(g->player().worldX) / 65536.f,
+                                    vy = float(g->player().worldY) / 65536.f,
+                                    vw = float(g->canvas().width()),
+                                    vh = float(g->canvas().height());
+                        int out = 0, n = 0;
+                        for (const auto &d : c.draws()) {
+                            if (d.referenceOnly || d.vrLayer != VrLayer::Effect3 || d.sheet < 0)
+                                continue;
+                            ++n;
+                            lifts.push_back(base.effectReach(3) * d.vrLift);
+                            const float past = std::max(
+                                std::max(vx - d.x, d.x + d.width - (vx + vw)),
+                                std::max(vy - d.y, d.y + d.height - (vy + vh)));
+                            if (past > 1) {
+                                ++out;
+                                farthest = std::max(farthest, past);
+                            }
+                        }
+                        ++frames;
+                        outside += out;
+                        worstOutside = std::max(worstOutside, out);
+                        // Pictures at a few points through the sequence.
+                        if (n && (k % 60 == 0) && shots < 6) {
+                            const std::string tag =
+                                std::string("seq-") + q.name + "-k" + std::to_string(k);
+                            bench.frame(c, false, {seated, 0, 0}, 1.f, false, layout);
+                            bench.dump(tag + "-eye", false);
+                            // From 1.2 m behind the seat, wide: the deck and the room
+                            // around it.
+                            bench.frame(c, false, {{0, seated.y, 1.2f}, 0, 0}, 1.2f, false,
+                                        layout);
+                            bench.dump(tag + "-wide", false);
+                            // From above: how far forward the pieces are.
+                            bench.frame(c, false, {{0, 4.f, -.9f}, 0, -90}, .8f, false, layout);
+                            bench.dump(tag + "-top", false);
+                            ++shots;
+                        }
+                    }
+                    std::sort(lifts.begin(), lifts.end());
+                    const auto pick = [&](double v) {
+                        return lifts.empty() ? 0.f : lifts[size_t(v * double(lifts.size() - 1))];
+                    };
+                    std::printf("[vr-bench] sequence %s (stage %d) from tick %d: %d frames, pieces past the "
+                                "old view's edge %d in all (most %d in a frame), farthest %.0f px "
+                                "past it; lift median %.3f, 90%% %.3f, max %.3f m\n",
+                                q.name, stage, q.start, frames, outside, worstOutside, farthest, pick(.5),
+                                pick(.9), pick(1));
+                }
+            }
+
             // The tunnel crossing the playfield: follow every plane over
             // consecutive native ticks (5 ms apart) and measure how far it moves
             // per tick from the design eye, through the crossover.
@@ -587,10 +707,12 @@ int main(int argc, char **argv) {
                                  q.z - frame.designEye.z};
                     return std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
                 };
-                // Analytic: no jump and no change of speed at ratio 1.
-                const float jump = std::abs(distanceAt(1.0005f) - distanceAt(.9995f));
-                const float behind = (distanceAt(1.02f) - distanceAt(1.f)) / .02f,
-                            ahead = (distanceAt(1.f) - distanceAt(.98f)) / .02f;
+                // Analytic: no jump and no change of speed where the grid crosses
+                // the deck (BackgroundCrossRatio).
+                const float x = vr::BackgroundCrossRatio;
+                const float jump = std::abs(distanceAt(x + .0005f) - distanceAt(x - .0005f));
+                const float behind = (distanceAt(x + .02f) - distanceAt(x)) / .02f,
+                            ahead = (distanceAt(x) - distanceAt(x - .02f)) / .02f;
                 const bool smooth = jump < .001f && std::abs(ahead / behind - 1) < .1f;
                 std::printf("[vr-bench] tunnel mapping at the deck: jump %.5f m, speed %.3f m per "
                             "ratio behind, %.3f in front: %s\n",
@@ -620,10 +742,10 @@ int main(int argc, char **argv) {
                         if (match > 1.e8f || match - r > .2f)
                             continue;
                         const double step = std::abs(distanceAt(r) - distanceAt(match));
-                        if (match >= 1 && r < 1) {
+                        if (match >= x && r < x) {
                             worstCross = std::max(worstCross, step);
                             ++crossings;
-                        } else if (r > .5f && r < 2)
+                        } else if (r > x - .5f && r < x + 1)
                             worstOther = std::max(worstOther, step);
                     }
                     previous = ratios;
