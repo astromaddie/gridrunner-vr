@@ -49,10 +49,15 @@ class Host {
     virtual void requestExit() = 0;
 
     // One XR frame: xrWaitFrame (the pacing point), xrBeginFrame, action sync,
-    // then, when the runtime wants pixels, prepare(timing) once, the renderer's
-    // prepareFrame once and renderEye per eye, and xrEndFrame with one
-    // projection layer. Returns false if the frame could not be submitted.
-    virtual bool frame(EyeRenderer &renderer, const std::function<void(const FrameTiming &)> &prepare) = 0;
+    // then, when the runtime wants pixels, renderEye per eye and xrEndFrame with
+    // one projection layer. Returns false if the frame could not be submitted.
+    // prepare(timing) and the renderer's prepareFrame build the content: by
+    // default for the next frame, while the GPU draws this one (so the CPU and
+    // GPU overlap; a frame with nothing prepared builds its own first).
+    // GRPP_VR_PREPARE_AHEAD=0 builds each frame's content in that frame.
+    // pointer(timing) runs every frame with this frame's aim, before the eyes.
+    virtual bool frame(EyeRenderer &renderer, const std::function<void(const FrameTiming &)> &prepare,
+                       const std::function<void(const FrameTiming &)> &pointer) = 0;
 
     virtual const PadState &pad() const = 0;
     // Re-anchor the play space on the head's current yaw and position.

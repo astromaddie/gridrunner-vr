@@ -34,6 +34,9 @@ class EyeRenderer {
     virtual ~EyeRenderer() = default;
     // Once per XR frame, before prepareFrame. Renderers without a pointer ignore it.
     virtual void pointer(const PointerState &) {}
+    // Rebuilds only the pointer from the latest pointer() against the frame
+    // prepareFrame already built, for a host that prepares a frame ahead.
+    virtual void refreshPointer() {}
     // Once per XR frame, before either eye. Builds everything both eyes share
     // from the game's current presentation state. Never advances the game.
     virtual void prepareFrame(double predictedDisplaySeconds) = 0;

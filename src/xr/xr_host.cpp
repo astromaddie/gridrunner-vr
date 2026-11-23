@@ -128,6 +128,9 @@ struct EyeSwapchain {
 struct GpuTimer {
     std::array<GLuint, 12> queries{}; // begin, after eye 0, after eye 1; four frames deep
     std::array<bool, 4> pending{};
+    // GPU clock (GL_TIMESTAMP) on the CPU side: just after eye 0 is flushed and
+    // just after the final wait, for the start lag and the tail of each frame.
+    std::array<GLint64, 4> flushed{}, waited{};
     int slot = 0;
     bool available = false;
 };
@@ -142,7 +145,8 @@ class OpenXrHost final : public Host {
     bool focused() const override { return state_ == XR_SESSION_STATE_FOCUSED; }
     bool exitRequested() const override { return exit_; }
     void requestExit() override;
-    bool frame(EyeRenderer &renderer, const std::function<void(const FrameTiming &)> &prepare) override;
+    bool frame(EyeRenderer &renderer, const std::function<void(const FrameTiming &)> &prepare,
+               const std::function<void(const FrameTiming &)> &pointer) override;
     const PadState &pad() const override { return pad_; }
     void recentre() override { recentrePending_ = true; }
     void haptic(float amplitude, float seconds) override;
@@ -198,6 +202,13 @@ class OpenXrHost final : public Host {
     float lastGpuEyeMs_[2] = {-1, -1};
     double gpuEyeSum_[2] = {0, 0};
     unsigned long gpuEyeFrames_ = 0;
+    // The render stage split, window sums: content (prepare), renderer build,
+    // eye issue; and the GPU's start lag and tail around the final wait.
+    double splitSum_[3] = {0, 0, 0};
+    unsigned long splitFrames_ = 0;
+    double lagSum_ = 0, tailSum_ = 0;
+    unsigned long lagFrames_ = 0;
+    bool prepareAhead_ = true, prepared_ = false;
     float eyeHeight_ = 1.2f;
     std::string dumpDir_;
     uint64_t dumpFrame_ = 0;
@@ -616,6 +627,9 @@ bool OpenXrHost::init(SDL_Window *, float eyeHeight, std::string &error) {
     forceRender_ = std::atoi(envOr("GRPP_VR_FORCE_RENDER", "0")) != 0;
     if (forceRender_)
         SDL_Log("[openxr] force render on (diagnostic run)");
+    prepareAhead_ = std::atoi(envOr("GRPP_VR_PREPARE_AHEAD", "1")) != 0;
+    SDL_Log("[openxr] content prepared %s", prepareAhead_ ? "a frame ahead, during the GPU wait"
+                                                           : "in its own frame");
     if (!createInstance(error) || !createSession(error) || !createSwapchains(error))
         return false;
     if (!createActions())
@@ -854,7 +868,8 @@ void OpenXrHost::dumpEye(int eye, const EyeSwapchain &chain, GLuint framebuffer)
     SDL_Log("[vr-dump] wrote %s", file.c_str());
 }
 
-bool OpenXrHost::frame(EyeRenderer &renderer, const std::function<void(const FrameTiming &)> &prepare) {
+bool OpenXrHost::frame(EyeRenderer &renderer, const std::function<void(const FrameTiming &)> &prepare,
+                       const std::function<void(const FrameTiming &)> &pointer) {
     if (!running_)
         return false;
     const double start = monotonicSeconds(CLOCK_MONOTONIC);
@@ -926,24 +941,47 @@ bool OpenXrHost::frame(EyeRenderer &renderer, const std::function<void(const Fra
             const FrameTiming timing{state.predictedDisplayTime, state.predictedDisplayPeriod,
                                      double(state.predictedDisplayTime) * 1e-9, true};
             const double renderStart = monotonicSeconds(CLOCK_MONOTONIC);
-            if (prepare)
-                prepare(timing);
-            renderer.prepareFrame(timing.displaySeconds);
+            double contentMs = 0, buildMs = 0;
+            // Content for this frame: built during the last frame's GPU wait, or
+            // now when nothing was (the first frame, or after frames without pixels).
+            auto build = [&]() {
+                const double a = monotonicSeconds(CLOCK_MONOTONIC);
+                if (prepare)
+                    prepare(timing);
+                const double b = monotonicSeconds(CLOCK_MONOTONIC);
+                renderer.prepareFrame(timing.displaySeconds);
+                contentMs += (b - a) * 1e3;
+                buildMs += (monotonicSeconds(CLOCK_MONOTONIC) - b) * 1e3;
+            };
+            if (!prepareAhead_ || !prepared_)
+                build();
+            prepared_ = false;
+            // The pointer always follows this frame's aim.
+            if (pointer)
+                pointer(timing);
+            renderer.refreshPointer();
+            const double issueStart = monotonicSeconds(CLOCK_MONOTONIC);
             if (gpu_.available) {
-                if (gpu_.pending[size_t(gpu_.slot)]) {
+                const size_t s = size_t(gpu_.slot);
+                if (gpu_.pending[s]) {
                     // Read four frames late, so this never waits on the GPU.
                     GLuint64 t[3] = {};
                     for (int i = 0; i < 3; ++i)
-                        glGetQueryObjectui64v(gpu_.queries[size_t(gpu_.slot) * 3 + size_t(i)],
-                                              GL_QUERY_RESULT, &t[i]);
+                        glGetQueryObjectui64v(gpu_.queries[s * 3 + size_t(i)], GL_QUERY_RESULT, &t[i]);
                     lastGpuMs_ = float(double(t[2] - t[0]) * 1e-6);
                     lastGpuEyeMs_[0] = float(double(t[1] - t[0]) * 1e-6);
                     lastGpuEyeMs_[1] = float(double(t[2] - t[1]) * 1e-6);
                     gpuEyeSum_[0] += lastGpuEyeMs_[0];
                     gpuEyeSum_[1] += lastGpuEyeMs_[1];
                     ++gpuEyeFrames_;
+                    if (gpu_.flushed[s] > 0 && gpu_.waited[s] > 0) {
+                        lagSum_ += double(int64_t(t[0]) - gpu_.flushed[s]) * 1e-6;
+                        tailSum_ += double(gpu_.waited[s] - int64_t(t[2])) * 1e-6;
+                        ++lagFrames_;
+                    }
                 }
-                glQueryCounter(gpu_.queries[size_t(gpu_.slot) * 3], GL_TIMESTAMP);
+                gpu_.flushed[s] = gpu_.waited[s] = 0;
+                glQueryCounter(gpu_.queries[s * 3], GL_TIMESTAMP);
             }
             std::array<uint32_t, 2> index{};
             for (int eye = 0; eye < 2; ++eye) {
@@ -981,6 +1019,8 @@ bool OpenXrHost::frame(EyeRenderer &renderer, const std::function<void(const Fra
                     glQueryCounter(gpu_.queries[size_t(gpu_.slot) * 3 + 1 + size_t(eye)], GL_TIMESTAMP);
                 // Zink: flush each finished eye so the GPU starts on it now.
                 glFlush();
+                if (gpu_.available && eye == 0)
+                    glGetInteger64v(GL_TIMESTAMP, &gpu_.flushed[size_t(gpu_.slot)]);
                 auto &p = projected[size_t(eye)];
                 p = {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW};
                 p.pose = view.pose;
@@ -991,17 +1031,33 @@ bool OpenXrHost::frame(EyeRenderer &renderer, const std::function<void(const Fra
             }
             if (!dumped_ && frames_ + 1 >= dumpFrame_)
                 dumped_ = true;
+            const size_t timedSlot = size_t(gpu_.slot);
             if (gpu_.available) {
-                gpu_.pending[size_t(gpu_.slot)] = true;
+                gpu_.pending[timedSlot] = true;
                 gpu_.slot = (gpu_.slot + 1) % int(gpu_.pending.size());
             }
             glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            const double issueMs = (monotonicSeconds(CLOCK_MONOTONIC) - issueStart) * 1e3;
+            // Both eyes are flushed and the GPU is on them: build the next frame's
+            // content now instead of waiting idle. It reads only the game's
+            // presentation state (never advances it), and its uploads orphan the
+            // buffers this frame's draws still read.
+            if (prepareAhead_) {
+                build();
+                prepared_ = true;
+            }
             const double finishStart = monotonicSeconds(CLOCK_MONOTONIC);
             renderMs = (finishStart - renderStart) * 1e3;
+            splitSum_[0] += contentMs;
+            splitSum_[1] += buildMs;
+            splitSum_[2] += issueMs;
+            ++splitFrames_;
             // SteamVR's GL path through Zink doesn't wait for the image's work
             // itself: wait once, then release both eyes.
             glFinish();
             finishMs = (monotonicSeconds(CLOCK_MONOTONIC) - finishStart) * 1e3;
+            if (gpu_.available)
+                glGetInteger64v(GL_TIMESTAMP, &gpu_.waited[timedSlot]);
             for (auto &chain : eyes_) {
                 XrSwapchainImageReleaseInfo release{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
                 xrReleaseSwapchainImage(chain.handle, &release);
@@ -1020,6 +1076,9 @@ bool OpenXrHost::frame(EyeRenderer &renderer, const std::function<void(const Fra
     end.layerCount = submitted ? 1 : 0;
     end.layers = submitted ? layers : nullptr;
     const bool ended = check(xrEndFrame(session_, &end), "xrEndFrame");
+    // Content prepared ahead belongs to the very next frame only.
+    if (!submitted)
+        prepared_ = false;
 
     const double now = monotonicSeconds(CLOCK_MONOTONIC);
     const double thread = monotonicSeconds(CLOCK_THREAD_CPUTIME_ID);
@@ -1041,9 +1100,25 @@ bool OpenXrHost::frame(EyeRenderer &renderer, const std::function<void(const Fra
                           gpuEyeSum_[1] / double(gpuEyeFrames_));
         gpuEyeSum_[0] = gpuEyeSum_[1] = 0;
         gpuEyeFrames_ = 0;
-        SDL_Log("%s gpu_eye=%s period=%.2fms eye=%dx%d state=%d%s", line, eyes,
+        // render= split: game content (prepare), renderer build and upload, eye
+        // issue. gpu_lag: eye 0's flush to the GPU starting it; gpu_tail: the GPU
+        // finishing to the final wait returning.
+        const double n = splitFrames_ ? double(splitFrames_) : 1.;
+        char split[160] = "";
+        std::snprintf(split, sizeof split, " content=%.2f build=%.2f issue=%.2f ahead=%d", splitSum_[0] / n,
+                      splitSum_[1] / n, splitSum_[2] / n, int(prepareAhead_));
+        char lag[64] = " gpu_lag=n/a";
+        if (lagFrames_)
+            std::snprintf(lag, sizeof lag, " gpu_lag=%.2f gpu_tail=%.2f", lagSum_ / double(lagFrames_),
+                          tailSum_ / double(lagFrames_));
+        splitSum_[0] = splitSum_[1] = splitSum_[2] = 0;
+        splitFrames_ = 0;
+        lagSum_ = tailSum_ = 0;
+        lagFrames_ = 0;
+        SDL_Log("%s gpu_eye=%s period=%.2fms eye=%dx%d state=%d%s%s%s", line, eyes,
                 double(state.predictedDisplayPeriod) * 1e-6, eyes_[0].width, eyes_[0].height,
-                int(state_), state.shouldRender ? "" : (forceRender_ ? " standby forced" : " standby"));
+                int(state_), state.shouldRender ? "" : (forceRender_ ? " standby forced" : " standby"),
+                split, lag);
     }
     return ended && (submitted || !render);
 }

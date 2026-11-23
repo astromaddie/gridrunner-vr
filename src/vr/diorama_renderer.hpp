@@ -6,6 +6,7 @@
 #include "grpp/render.hpp"
 #include "grpp/vr_view.hpp"
 #include <array>
+#include <utility>
 #include <vector>
 
 namespace grpp::vr {
@@ -93,6 +94,7 @@ class DioramaRenderer final : public EyeRenderer {
     // The menu pointer for the coming frame (aim pose at its display time).
     void pointer(const PointerState &state) override { pointer_ = state; }
     void prepareFrame(double predictedDisplaySeconds) override;
+    void refreshPointer() override;
     void renderEye(int eye, const EyeView &view) override;
     bool playfieldPoint(const Ray &ray, float &x, float &y) const override;
 
@@ -102,8 +104,11 @@ class DioramaRenderer final : public EyeRenderer {
         float nearestBackground = 0, farthestBackground = 0; // metres from the design eye
         float nearestForward = 0;                             // metres from the design eye
         bool pointerShown = false, pointerOnDeck = false;
+        float buildMs = 0, uploadMs = 0; // CPU: resampling and placement, then the uploads
     };
     const Stats &stats() const { return stats_; }
+    // FNV-1a over the built beams, sprite vertices and draw runs (bench exactness checks).
+    uint64_t contentHash() const;
 
   private:
     struct BeamInstance {
@@ -125,6 +130,9 @@ class DioramaRenderer final : public EyeRenderer {
     void buildPointer();
     void drawPointer(const float *viewProjection, int width, int height, bool depth);
     enum class Bucket { Behind, Play, Effect1, Effect2, Effect3, Hud, Forward, Count };
+    // Per-frame scratch kept between frames so its storage is reused.
+    Canvas gridScratch_, starScratch_;
+    std::array<std::vector<std::pair<const Draw *, bool>>, size_t(Bucket::Count)> lists_;
     void build(const Canvas &canvas);
     Bucket bucket(const Draw &d, bool star) const;
     void addDraw(const Draw &d, bool star, Bucket where);

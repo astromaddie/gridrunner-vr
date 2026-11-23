@@ -722,6 +722,36 @@ int main(int argc, char **argv) {
                 failures += !ok;
             }
 
+            // CPU per XR frame for the whole world: the game's world canvas (the
+            // host's s.draw()), then the renderer's build and upload. Medians.
+            {
+                bench.renderer.placement(base);
+                std::vector<double> drawMs, buildMs, uploadMs;
+                uint64_t content = 0;
+                for (int i = 0; i < 120; ++i) {
+                    const auto t0 = SDL_GetTicksNS();
+                    game->renderNative(false, false);
+                    const Canvas w = game->worldCanvas();
+                    const auto t1 = SDL_GetTicksNS();
+                    bench.renderer.source(w, false, (i % 60) / 60., layout);
+                    bench.renderer.prepareFrame(0);
+                    drawMs.push_back(double(t1 - t0) / 1.e6);
+                    buildMs.push_back(bench.renderer.stats().buildMs);
+                    uploadMs.push_back(bench.renderer.stats().uploadMs);
+                    content = content * 31 + bench.renderer.contentHash();
+                }
+                glFinish();
+                auto median = [](std::vector<double> v) {
+                    std::sort(v.begin(), v.end());
+                    return v[v.size() / 2];
+                };
+                std::printf("[vr-bench] cpu whole world: %zu beams, %zu sprite vertices, game %.2f ms, "
+                            "build %.2f ms, upload %.2f ms (medians of 120), content %016llx\n",
+                            bench.renderer.stats().beams, bench.renderer.stats().spriteVertices,
+                            median(drawMs), median(buildMs), median(uploadMs),
+                            static_cast<unsigned long long>(content));
+            }
+
             // Per-eye GPU time at 2160x2160, read from timer queries a few frames
             // later (never a finish per pass). The old panning view is timed too,
             // for a relative comparison.

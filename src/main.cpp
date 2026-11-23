@@ -1678,13 +1678,6 @@ int run(const Options &opt) {
             // The whole-world view has a fixed camera; only the panning view interpolates it.
             if (!world)
                 decorativeCamera.apply(s.canvas, decorativeCameraFraction);
-            // The pointer, from the aim pose synced at this frame's display time. It
-            // shows in menus, pause and the frontend; in live play the craft is the
-            // cursor and fire is automatic, so a beam would only cover the action.
-            grpp::vr::PointerState pointerState;
-            pointerState.aim = vrHost->pad().aim;
-            pointerState.visible = vrHost->pad().aimValid && (!s.playing() || s.paused);
-            eyeRenderer->pointer(pointerState);
             if (vrDiorama) {
                 // Edition and stage changes swap the sprite pages, as for the flat renderer.
                 const uint64_t pagesKey =
@@ -1704,6 +1697,14 @@ int run(const Options &opt) {
                 layout.pointerOnHud = world && s.paused;
                 vrDiorama->source(s.canvas, s.reference, decorativeOffset, layout);
             }
+        }, [&](const grpp::vr::FrameTiming &) {
+            // The pointer, from the aim pose synced at this frame's display time. It
+            // shows in menus, pause and the frontend; in live play the craft is the
+            // cursor and fire is automatic, so a beam would only cover the action.
+            grpp::vr::PointerState pointerState;
+            pointerState.aim = vrHost->pad().aim;
+            pointerState.visible = vrHost->pad().aimValid && (!s.playing() || s.paused);
+            eyeRenderer->pointer(pointerState);
         });
         ++rendered;
         continue;

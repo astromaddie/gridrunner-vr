@@ -3,6 +3,7 @@
 #include "grpp/phosphor.hpp"
 #include "neon_shaders.hpp"
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <glad/gl.h>
@@ -509,8 +510,10 @@ void DioramaRenderer::prepareFrame(double) {
     stats_ = {};
     if (!source_)
         return;
+    const auto buildStart = std::chrono::steady_clock::now();
     build(*source_);
     source_ = nullptr;
+    const auto uploadStart = std::chrono::steady_clock::now();
     // One upload per frame for everything both eyes draw.
     glBindBuffer(GL_ARRAY_BUFFER, spriteBuffer_);
     glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(sprites_.size() * sizeof(SpriteVertex)),
@@ -525,6 +528,35 @@ void DioramaRenderer::prepareFrame(double) {
     stats_.beams = beams_.size();
     stats_.spriteVertices = sprites_.size();
     stats_.commands = commands_.size();
+    const auto end = std::chrono::steady_clock::now();
+    stats_.buildMs = std::chrono::duration<float, std::milli>(uploadStart - buildStart).count();
+    stats_.uploadMs = std::chrono::duration<float, std::milli>(end - uploadStart).count();
+}
+
+void DioramaRenderer::refreshPointer() {
+    buildPointer();
+    glBindBuffer(GL_ARRAY_BUFFER, pointerBuffer_);
+    glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(pointerVertices_.size() * sizeof(PointerVertex)),
+                 pointerVertices_.empty() ? nullptr : pointerVertices_.data(), GL_STREAM_DRAW);
+}
+
+uint64_t DioramaRenderer::contentHash() const {
+    uint64_t h = 1469598103934665603ull;
+    auto mix = [&](const void *data, size_t bytes) {
+        const auto *p = static_cast<const unsigned char *>(data);
+        for (size_t i = 0; i < bytes; ++i)
+            h = (h ^ p[i]) * 1099511628211ull;
+    };
+    mix(beams_.data(), beams_.size() * sizeof(BeamInstance));
+    mix(sprites_.data(), sprites_.size() * sizeof(SpriteVertex));
+    for (const auto &c : commands_) {
+        const uint64_t v[5]{uint64_t(c.kind), c.texture, c.first, c.count, c.depth};
+        mix(v, sizeof v);
+    }
+    mix(clipPlanes_.data(), sizeof clipPlanes_);
+    mix(hudRects_.data(), sizeof hudRects_);
+    mix(&hudRectCount_, sizeof hudRectCount_);
+    return h;
 }
 
 void DioramaRenderer::build(const Canvas &src) {
@@ -593,60 +625,58 @@ void DioramaRenderer::build(const Canvas &src) {
         return;
     }
     const bool forward = placement_.tunnelForward > 0;
-    Canvas sampled;
-    const Canvas *c = &src;
-    if (src.decorativeGrid().valid || src.starField().valid) {
-        // Compact 3: CPU ramps that match the GPU grid's look, one plane per depth.
-        // With the tunnel on, planes keep coming past the playfield to game
-        // depth 128, and stars are kept a canvas beyond each edge.
-        sampled = src;
-        if (src.decorativeGrid().valid) {
-            auto grid = src.decorativeGrid();
-            if (forward) {
-                grid.nearestDepth = 512. * double(ForwardEndRatio);
-                grid.forwardMargin = 1;
-            }
-            Canvas replacement;
-            drawPreciseBackground(replacement, grid, offset_, 3);
-            sampled.decorativeGrid(grid);
-            sampled.replaceDecoration(replacement);
+    // Compact 3: CPU ramps that match the GPU grid's look, one plane per depth.
+    // With the tunnel on, planes keep coming past the playfield to game depth
+    // 128, and stars are kept a canvas beyond each edge. The resampled grid and
+    // stars go into kept scratch canvases and are read in place of the source's
+    // spans, so the source is never copied (same sequence as replaceDecoration
+    // then replaceStars).
+    const auto &grid = src.decorativeGrid();
+    const auto &stars = src.starField();
+    const auto &draws = src.draws();
+    if (grid.valid) {
+        if (grid.first > grid.last || grid.last > draws.size())
+            throw std::logic_error("Invalid decorative span");
+        auto resampled = grid;
+        if (forward) {
+            resampled.nearestDepth = 512. * double(ForwardEndRatio);
+            resampled.forwardMargin = 1;
         }
-        if (src.starField().valid) {
-            Canvas replacement;
-            if (forward)
-                drawPreciseStars(replacement, src.starField(), offset_, -240, -320, 480, 640);
-            else
-                drawPreciseStars(replacement, src.starField(), offset_);
-            sampled.replaceStars(replacement);
-        }
-        c = &sampled;
+        gridScratch_.clear();
+        drawPreciseBackground(gridScratch_, resampled, offset_, 3);
     }
-    if (c->clearColor()) {
+    if (stars.valid) {
+        if (stars.first > stars.last || stars.last > draws.size())
+            throw std::logic_error("Invalid star span");
+        starScratch_.clear();
+        if (forward)
+            drawPreciseStars(starScratch_, stars, offset_, -240, -320, 480, 640);
+        else
+            drawPreciseStars(starScratch_, stars, offset_);
+    }
+    if (src.clearColor()) {
         SpriteVertex style{};
-        const auto ink = colour(c->clearColor(), true);
+        const auto ink = colour(src.clearColor(), true);
         std::copy(ink.begin(), ink.end(), style.foreground);
         style.info[0] = 2;
         style.info[1] = 1;
         addQuad({{{0, 0}, {canvasWidth_, 0}, {canvasWidth_, canvasHeight_}, {0, canvasHeight_}}},
                 {0, 0, 1, 0, 1, 1, 0, 1}, style, Kind::Sprites, pages_[0], Bucket::Play);
     }
-    const auto &stars = c->starField();
-    const auto &draws = c->draws();
     stats_.nearestBackground = stats_.nearestForward = 1.e9f;
     // Draw order is layer order, far to near: there's no depth buffer, sprites
     // cover what came before them and beams add light.
-    std::array<std::vector<uint32_t>, size_t(Bucket::Count)> lists;
+    for (auto &list : lists_)
+        list.clear();
     std::array<std::array<float, 4>, 6> rects{};
     std::array<int, 6> rectUsed{};
-    for (size_t i = 0; i < draws.size(); ++i) {
-        const auto &d = draws[i];
+    auto visit = [&](const Draw &d, bool star) {
         if (d.referenceOnly || d.sheet == -4 || d.sheet == -2)
-            continue;
-        const bool star = stars.valid && i >= stars.first && i < stars.last;
+            return;
         const auto where = bucket(d, star);
-        lists[size_t(where)].push_back(uint32_t(i));
+        lists_[size_t(where)].push_back({&d, star});
         if (where != Bucket::Hud)
-            continue;
+            return;
         // One rectangle per HUD group (each anchor, screen text, the rest).
         const int group = d.vrLayer == VrLayer::Screen ? 5 : int(d.hudAnchor);
         const float ax = deckX(d.x), ay = deckY(d.y),
@@ -661,6 +691,26 @@ void DioramaRenderer::build(const Canvas &src) {
             r = {std::min(r[0], box[0]), std::min(r[1], box[1]), std::max(r[2], box[2]),
                  std::max(r[3], box[3])};
         rectUsed[size_t(group)] = 1;
+    };
+    for (size_t i = 0; i <= draws.size(); ++i) {
+        if (grid.valid && i == grid.first) {
+            for (const auto &d : gridScratch_.draws())
+                visit(d, false);
+            if (grid.last > i) {
+                i = grid.last - 1;
+                continue;
+            }
+        }
+        if (stars.valid && i == stars.first) {
+            for (const auto &d : starScratch_.draws())
+                visit(d, true);
+            if (stars.last > i) {
+                i = stars.last - 1;
+                continue;
+            }
+        }
+        if (i < draws.size())
+            visit(draws[i], false);
     }
     for (size_t g = 0; g < rects.size(); ++g)
         if (rectUsed[g]) {
@@ -670,9 +720,9 @@ void DioramaRenderer::build(const Canvas &src) {
             std::copy(r.begin(), r.end(), hudRects_.begin() + hudRectCount_ * 4);
             ++hudRectCount_;
         }
-    for (size_t b = 0; b < lists.size(); ++b)
-        for (uint32_t i : lists[b])
-            addDraw(draws[i], stars.valid && i >= stars.first && i < stars.last, Bucket(b));
+    for (size_t b = 0; b < lists_.size(); ++b)
+        for (const auto &[d, star] : lists_[b])
+            addDraw(*d, star, Bucket(b));
     if (stats_.nearestBackground > 1.e8f)
         stats_.nearestBackground = 0;
     if (stats_.nearestForward > 1.e8f)
