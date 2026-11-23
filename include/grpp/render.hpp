@@ -14,6 +14,10 @@ struct Paint {
     uint16_t foreground = 0, background = 0;
 };
 enum class HudAnchor { None, BottomLeft, BottomRight, TopRight, BottomCenter };
+// VR diorama only: which layer a draw belongs to. Gameplay bodies stay on the
+// playfield; effects rise off it in three steps; Screen is screen-space text
+// (announcements) that goes on the HUD plane. The flat renderers ignore it.
+enum class VrLayer : uint8_t { Play, Effect1, Effect2, Effect3, Screen };
 struct Draw {
     int sheet = -1;
     Rect source{};
@@ -42,6 +46,7 @@ struct Draw {
     // distance in this draw's own projection (grid, stars, glyphs arriving from
     // depth). 0 means on the playfield plane. The flat renderers ignore it.
     float depth = 0;
+    VrLayer vrLayer = VrLayer::Play;
 };
 // Only the noninteractive procedural background is eligible for resampling.
 struct DecorativeGrid {
@@ -55,6 +60,10 @@ struct DecorativeGrid {
     double offsetX = 0, offsetY = 0;
     int gpuMode = 0;
     double displayScaleX = 1, displayScaleY = 1, beamWidthScale = 1;
+    // VR diorama only: planes keep travelling past the playfield (game depth
+    // 512) down to this depth, and planes nearer than 512 are drawn this many
+    // canvas sizes beyond each edge. The defaults leave the flat grid as it is.
+    double nearestDepth = 512, forwardMargin = 0;
 };
 struct DecorativeStars {
     bool valid = false;
@@ -144,6 +153,10 @@ class Canvas {
     const PlayfieldBounds &playfield() const { return playfield_; }
     void playfield(const PlayfieldBounds &bounds) { playfield_ = bounds; }
     void markDecorativeLast() { draws_.back().decorative = true; }
+    void vrLayerSince(size_t first, VrLayer layer) {
+        for (size_t i = first; i < draws_.size(); ++i)
+            draws_[i].vrLayer = layer;
+    }
     void depthSince(size_t first, float depth) {
         for (size_t i = first; i < draws_.size(); ++i)
             draws_[i].depth = depth;

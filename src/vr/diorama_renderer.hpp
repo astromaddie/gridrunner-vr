@@ -15,14 +15,35 @@ namespace grpp::vr {
 struct DioramaPlacement {
     float deckDistance = 1.5f;  // deck_distance: design eye to playfield centre
     float deckHeight = 1.2f;    // deck_height: stage height of the design eye (seated)
-    float deckWidth = 0.9f;     // deck_width: playfield width; height follows the edition
+    float deckWidth = 1.2f;     // deck_width: world width; height follows the edition
     float deckDepthScale = .3f; // deck_depth_scale: 1 = true perspective, smaller flattens
     float deckPitch = 0;        // deck_pitch: 0 upright, tilts the top away like a table
-    float hudLift = .03f;       // HUD plane in front of the playfield
-    float backgroundGap = .05f; // grid and stars never closer than this behind the playfield
+    float tunnelForward = 1;    // deck_tunnel_forward: 0..1 of the way from deck to near fade
+    float effectLift = .12f;    // deck_effect_lift: metres the top effect layer rises
+    float nearFade = .5f;       // deck_near_fade: forward content is gone by this distance
+    float hudLift = .03f;       // HUD plane in front of the playfield (at least)
+    float backgroundGap = .05f; // grid and stars this far behind the playfield, away from it
+    // The HUD always sits 2 cm in front of the top effect layer.
+    float hudPlane() const { return hudLift > effectLift + .02f ? hudLift : effectLift + .02f; }
     void applyEnvironment();    // GRPP_VR_DECK_DISTANCE, _DECK_HEIGHT, _DECK_WIDTH, ...
     void repair();              // clamps every key into its valid range
 };
+
+// How the canvas sits on the deck. The deck is always the world's size; a
+// canvas that is the whole world maps 1:1, anything else (menus, the frontend,
+// Original's raster) is a centred panel. Zero worldWidth means "the canvas is
+// the deck", which is what the bench's viewport scenes use.
+struct DeckLayout {
+    int worldWidth = 0, worldHeight = 0;     // deck logical size
+    float originX = 0, originY = 0, scale = 1; // deck = origin + scale * canvas
+    float referenceHeight = 0;               // deck units of the flat game's screen height
+    bool world = false;                      // the canvas is the whole world
+    bool pointerOnHud = false;               // pointing at UI on the HUD plane (pause)
+};
+DeckLayout worldLayout(int worldWidth, int worldHeight, int viewHeight);
+// fill: the panel's share of the deck height (width permitting).
+DeckLayout panelLayout(int worldWidth, int worldHeight, int canvasWidth, int canvasHeight,
+                       float fill = .75f);
 
 struct Vec3 {
     float x = 0, y = 0, z = 0;
@@ -36,9 +57,16 @@ struct DeckFrame {
     int logicalWidth = 240, logicalHeight = 320;
 };
 DeckFrame deckFrame(const DioramaPlacement &, int logicalWidth, int logicalHeight);
-// Stage position of a logical point at a draw depth ratio (0 or 1 = playfield).
+// Stage position of a deck logical point at a draw depth ratio (0 or 1 =
+// playfield, above 1 behind it, between 0 and 1 in front of it). lift 1..3 is an
+// effect layer off the playfield.
 Vec3 deckPoint(const DioramaPlacement &, const DeckFrame &, float x, float y, float depth,
-               bool background, bool hud = false);
+               bool background, bool hud = false, int lift = 0);
+// Distance from the design eye of a layer in front of the playfield (ratio < 1),
+// and how much of it still shows there (1 on the deck, 0 at the near fade).
+float forwardDistance(const DioramaPlacement &, float ratio);
+float forwardFade(const DioramaPlacement &, float distance);
+constexpr float ForwardEndRatio = .25f; // planes stop at game depth 128
 
 class DioramaRenderer final : public EyeRenderer {
   public:
@@ -57,16 +85,23 @@ class DioramaRenderer final : public EyeRenderer {
     const DeckFrame &frame() const { return frame_; }
     // The presentation the next prepareFrame builds from. The canvas must stay
     // valid until prepareFrame returns. Original shows its raster on the deck.
-    void source(const Canvas &canvas, bool original, double decorativeFrameOffset);
+    void source(const Canvas &canvas, bool original, double decorativeFrameOffset,
+                const DeckLayout &layout = {});
+    const DeckLayout &layout() const { return layout_; }
     void reloadPages(const Assets &assets);
 
+    // The menu pointer for the coming frame (aim pose at its display time).
+    void pointer(const PointerState &state) override { pointer_ = state; }
     void prepareFrame(double predictedDisplaySeconds) override;
     void renderEye(int eye, const EyeView &view) override;
     bool playfieldPoint(const Ray &ray, float &x, float &y) const override;
 
     struct Stats {
-        size_t beams = 0, spriteVertices = 0, commands = 0, depthBeams = 0;
+        size_t beams = 0, spriteVertices = 0, commands = 0, depthBeams = 0, forwardBeams = 0,
+               effectDraws = 0;
         float nearestBackground = 0, farthestBackground = 0; // metres from the design eye
+        float nearestForward = 0;                             // metres from the design eye
+        bool pointerShown = false, pointerOnDeck = false;
     };
     const Stats &stats() const { return stats_; }
 
@@ -82,18 +117,36 @@ class DioramaRenderer final : public EyeRenderer {
         Kind kind;
         unsigned texture;
         size_t first, count;
+        bool depth = false; // writes the eye's depth (lifted sprites), for the pointer
     };
+    struct PointerVertex {
+        float position[3], other[3], info[4]; // info: kind (0 beam, 1 dot), side, u, v
+    };
+    void buildPointer();
+    void drawPointer(const float *viewProjection, int width, int height, bool depth);
+    enum class Bucket { Behind, Play, Effect1, Effect2, Effect3, Hud, Forward, Count };
     void build(const Canvas &canvas);
-    void addBeam(const Draw &d, bool background, bool hud);
-    void addSprite(const Draw &d, bool hud);
+    Bucket bucket(const Draw &d, bool star) const;
+    void addDraw(const Draw &d, bool star, Bucket where);
+    void addBeam(const Draw &d, bool background, Bucket where);
+    void addSprite(const Draw &d, Bucket where);
     void addQuad(const std::array<std::array<float, 2>, 4> &logical, const std::array<float, 8> &uv,
-                 const SpriteVertex &style, Kind kind, unsigned texture, bool hud);
+                 const SpriteVertex &style, Kind kind, unsigned texture, Bucket where);
+    float deckX(float x) const { return active_.originX + active_.scale * x; }
+    float deckY(float y) const { return active_.originY + active_.scale * y; }
     void ensureTargets(int width, int height);
 
     const Assets &assets_;
     DioramaPlacement placement_;
     DeckFrame frame_;
     const Canvas *source_ = nullptr;
+    DeckLayout layout_, active_;
+    PointerState pointer_;
+    std::vector<PointerVertex> pointerVertices_;
+    unsigned pointerProgram_ = 0, pointerVao_ = 0, pointerBuffer_ = 0, depth_ = 0;
+    float canvasWidth_ = 240, canvasHeight_ = 320;
+    std::array<float, 24> hudRects_{}; // up to six HUD rectangles, deck logical x0 y0 x1 y1
+    int hudRectCount_ = 0;
     bool original_ = false, sourceOriginal_ = false;
     double offset_ = 0;
     std::vector<BeamInstance> beams_;

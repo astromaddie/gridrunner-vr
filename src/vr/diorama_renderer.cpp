@@ -108,12 +108,14 @@ void main(){
  beamCoverage=vec4(0);
  if(mode==4){float b=clamp((127.0-203.0/256.0*(159.5-abs(uv.y-159.5)))/255.0,0.0,1.0);outputColor=vec4(encodeLight(vec3(0,0,b)),1);beamCoverage.a=1.0;return;}
  if(mode==3){float a=0.0;for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++)a+=maskAt(uv+vec2(float(x),float(y))*sampleStep);outputColor=vec4(encodeLight(foreground.rgb*a*(0.30/9.0)),0.0);return;}
- if(mode==2){outputColor=vec4(encodePremultiplied(foreground.rgb,foreground.a),foreground.a);beamCoverage.a=foreground.a;return;}
+ if(mode==2){if(info.w>0.5&&foreground.a<0.02)discard;outputColor=vec4(encodePremultiplied(foreground.rgb,foreground.a),foreground.a);beamCoverage.a=foreground.a;return;}
  vec4 c=texture(image,clamp(uv,uvBounds.xy,uvBounds.zw));
  if(mode==0){outputColor=vec4(encodeLight(c.rgb),1.0);beamCoverage.a=1.0;return;}
  vec3 rgb=foreground.a>0.5?foreground.rgb*c.a:c.rgb;
  float a=c.a;
  if(background.a>0.5){rgb+=background.rgb*(1.0-c.a);a=1.0;}
+ // Lifted sprites write the eye's depth for the pointer; their empty texels don't.
+ if(info.w>0.5&&a*opacity<0.02)discard;
  outputColor=vec4(encodePremultiplied(rgb,a)*opacity,a*opacity);
  beamCoverage.a=a*opacity;
 })";
@@ -147,6 +149,38 @@ void main(){
  vec3 o=nearP.xyz/nearP.w,dir=farP.xyz/farP.w-o;float denom=dot(deckNormal,dir);
  float t=abs(denom)>1.e-9?dot(deckNormal,endA-o)/denom:0.0;vec3 p=o+dir*t;
  float pw=max((viewProjection*vec4(p,1.0)).w,1.e-4);worldH=vec4(p/pw,1.0/pw);
+}
+)";
+// The menu pointer: a thin beam expanded in screen space per eye, and a dot laid
+// flat on the deck. Drawn last into the eye picture, depth-tested against the
+// lifted sprites there: covered parts show faintly (beam 1/4, dot 1/2).
+const char *pointerVertexSource = R"(#version 300 es
+precision highp float;
+layout(location=0) in vec3 position;layout(location=1) in vec3 other;layout(location=2) in vec4 info;
+uniform mat4 viewProjection;uniform vec2 viewportSize;
+out vec2 local;flat out float kind;
+void main(){
+ kind=info.x;local=info.zw;
+ vec4 c=viewProjection*vec4(position,1.0);
+ if(info.x<0.5){
+  vec4 o=viewProjection*vec4(other,1.0);
+  vec2 a=c.xy/c.w*viewportSize,b=o.xy/o.w*viewportSize,d=normalize(b-a+vec2(1.e-6,0.0));
+  c.xy+=vec2(-d.y,d.x)*info.y*(info.w<0.5?1.0:-1.0)*2.0/viewportSize*c.w;
+ }
+ gl_Position=c;
+}
+)";
+const char *pointerFragmentSource = R"(#version 300 es
+precision highp float;
+uniform highp sampler2D sceneDepth;uniform float useDepth;
+in vec2 local;flat in float kind;out vec4 outputColor;
+void main(){
+ float a;
+ if(kind>0.5){float r=length(local);if(r>1.0)discard;a=1.0-smoothstep(0.7,1.0,r);}
+ else a=(1.0-smoothstep(0.4,1.0,abs(local.x)))*mix(0.35,0.9,local.y);
+ float stored=useDepth>0.5?texelFetch(sceneDepth,ivec2(gl_FragCoord.xy),0).r:1.0;
+ if(gl_FragCoord.z>stored+1.e-6)a*=kind>0.5?0.5:0.25;
+ outputColor=vec4(vec3(0.55,0.95,1.0)*a,a);
 }
 )";
 unsigned compile(unsigned kind, const char *source) {
@@ -185,10 +219,21 @@ std::string beamFragment3d() {
             throw std::logic_error("Beam fragment layout changed");
         s.replace(pos, from.size(), to);
     };
-    replace("uniform vec4 beamStyle;", "flat in vec4 beamStyle;in vec4 worldH;flat in float "
-                                       "clipEnabled;uniform vec4 clipPlanes[4];");
-    replace("void main(){", "void main(){\n if(clipEnabled>0.5){vec3 p=worldH.xyz/worldH.w;for(int "
-                            "i=0;i<4;++i)if(dot(clipPlanes[i].xyz,p)+clipPlanes[i].w<0.0)discard;}");
+    replace("uniform vec4 beamStyle;",
+            "flat in vec4 beamStyle;in vec4 worldH;flat in float clipEnabled;uniform vec4 "
+            "clipPlanes[4];uniform vec3 eyePosition,hudCentre,hudNormal,hudRight,hudUp;uniform "
+            "vec4 hudSize;uniform vec4 hudRects[6];uniform int hudCount;");
+    // clipEnabled 1: clipped to the playfield box. 2: in front of the playfield,
+    // held out of the HUD's rectangles as this eye sees them, so the HUD is never
+    // behind a line that crosses it.
+    replace("void main(){",
+            "void main(){\n vec3 wp=worldH.xyz/worldH.w;\n if(clipEnabled>0.5&&clipEnabled<1.5){"
+            "for(int i=0;i<4;++i)if(dot(clipPlanes[i].xyz,wp)+clipPlanes[i].w<0.0)discard;}\n"
+            " if(clipEnabled>1.5){vec3 r=wp-eyePosition;float den=dot(r,hudNormal);if(abs(den)>1.e-6)"
+            "{vec3 q=eyePosition+r*(dot(hudCentre-eyePosition,hudNormal)/den)-hudCentre;vec2 g=vec2("
+            "(dot(q,hudRight)/hudSize.x+0.5)*hudSize.z,(0.5-dot(q,hudUp)/hudSize.y)*hudSize.w);for("
+            "int i=0;i<6;++i)if(i<hudCount&&all(greaterThan(g,hudRects[i].xy))&&all(lessThan(g,"
+            "hudRects[i].zw)))discard;}}");
     return s;
 }
 float environment(const char *name, float fallback) {
@@ -211,6 +256,9 @@ void DioramaPlacement::applyEnvironment() {
     deckWidth = environment("GRPP_VR_DECK_WIDTH", deckWidth);
     deckDepthScale = environment("GRPP_VR_DECK_DEPTH_SCALE", deckDepthScale);
     deckPitch = environment("GRPP_VR_DECK_PITCH", deckPitch);
+    tunnelForward = environment("GRPP_VR_DECK_TUNNEL_FORWARD", tunnelForward);
+    effectLift = environment("GRPP_VR_DECK_EFFECT_LIFT", effectLift);
+    nearFade = environment("GRPP_VR_DECK_NEAR_FADE", nearFade);
     repair();
 }
 void DioramaPlacement::repair() {
@@ -219,9 +267,12 @@ void DioramaPlacement::repair() {
     };
     fix(deckDistance, .5f, 5.f, 1.5f);
     fix(deckHeight, .3f, 2.5f, 1.2f);
-    fix(deckWidth, .2f, 4.f, .9f);
+    fix(deckWidth, .2f, 4.f, 1.2f);
     fix(deckDepthScale, .02f, 2.f, .3f);
     fix(deckPitch, 0.f, 80.f, 0.f);
+    fix(tunnelForward, 0.f, 1.f, 1.f);
+    fix(effectLift, 0.f, .3f, .12f);
+    fix(nearFade, .3f, 1.5f, .5f);
     fix(hudLift, 0.f, .2f, .03f);
     fix(backgroundGap, 0.f, 1.f, .05f);
 }
@@ -243,19 +294,80 @@ DeckFrame deckFrame(const DioramaPlacement &p, int logicalWidth, int logicalHeig
     f.height = p.deckWidth * float(logicalHeight) / float(logicalWidth);
     return f;
 }
+DeckLayout worldLayout(int worldWidth, int worldHeight, int viewHeight) {
+    DeckLayout l;
+    l.worldWidth = worldWidth;
+    l.worldHeight = worldHeight;
+    l.referenceHeight = float(viewHeight);
+    l.world = true;
+    return l;
+}
+DeckLayout panelLayout(int worldWidth, int worldHeight, int canvasWidth, int canvasHeight,
+                       float fill) {
+    DeckLayout l;
+    l.worldWidth = worldWidth;
+    l.worldHeight = worldHeight;
+    l.scale = std::min(fill * float(worldHeight) / float(canvasHeight),
+                       float(worldWidth) / float(canvasWidth));
+    l.originX = (float(worldWidth) - l.scale * float(canvasWidth)) * .5f;
+    l.originY = (float(worldHeight) - l.scale * float(canvasHeight)) * .5f;
+    l.referenceHeight = l.scale * float(canvasHeight);
+    return l;
+}
+namespace {
+float forwardEnd(const DioramaPlacement &p) {
+    return p.deckDistance - p.tunnelForward * std::max(0.f, p.deckDistance - p.nearFade);
+}
+} // namespace
+float forwardDistance(const DioramaPlacement &p, float ratio) {
+    // A plane crosses the deck at ratio 1 with the speed it had behind it
+    // (deck_distance * deck_depth_scale per unit of ratio), then speeds up along
+    // a quadratic to reach the end of the forward run at ForwardEndRatio. So the
+    // motion is continuous in position and speed across the playfield.
+    const float d = p.deckDistance, span = d - forwardEnd(p);
+    if (span <= 1.e-4f)
+        return d;
+    const float u = (1.f - std::clamp(ratio, 0.f, 1.f)) / (1.f - ForwardEndRatio);
+    const float a = std::clamp(d * p.deckDepthScale * (1.f - ForwardEndRatio) / span, 0.f, 2.f);
+    const float h = u <= 1 ? a * u + (1 - a) * u * u : 1 + (2 - a) * (u - 1);
+    return std::max(d - span * h, .05f);
+}
+float forwardFade(const DioramaPlacement &p, float distance) {
+    const float start = std::max(p.nearFade, forwardEnd(p));
+    const float length = std::min(.3f, p.deckDistance - start);
+    if (length < 1.e-3f)
+        return distance >= p.deckDistance ? 1.f : 0.f;
+    const float t = std::clamp((distance - start) / length, 0.f, 1.f);
+    return t * t * (3 - 2 * t);
+}
 Vec3 deckPoint(const DioramaPlacement &p, const DeckFrame &f, float x, float y, float depth,
-               bool background, bool hud) {
+               bool background, bool hud, int lift) {
     const Vec3 onDeck = f.centre + f.right * ((x / f.logicalWidth - .5f) * f.width) +
                         f.up * ((.5f - y / f.logicalHeight) * f.height);
     if (hud)
-        return onDeck + f.normal * p.hudLift;
+        return onDeck + f.normal * p.hudPlane();
+    if (lift > 0)
+        return onDeck + f.normal * (p.effectLift * float(std::min(lift, 3)) / 3.f);
     if (depth <= 0 && !background)
         return onDeck;
     // Each layer keeps its centre-eye picture: points move along the ray from the
-    // design eye, to deck_distance * (1 + deck_depth_scale * (ratio - 1)).
-    const float ratio = std::max(depth, 1.f);
-    const float distance = p.deckDistance * (1.f + p.deckDepthScale * (ratio - 1.f)) +
-                           (background ? p.backgroundGap : 0.f);
+    // design eye, to deck_distance * (1 + deck_depth_scale * (ratio - 1)) behind
+    // the deck and to forwardDistance in front of it.
+    const bool forward = p.tunnelForward > 0;
+    float distance;
+    if (forward && depth < 1)
+        distance = forwardDistance(p, depth);
+    else {
+        const float ratio = std::max(depth, 1.f);
+        float gap = background ? p.backgroundGap : 0.f;
+        if (background && forward) {
+            // Planes come through the deck now: the gap closes over the last half
+            // plane with zero slope at both ends, so nothing jumps or kinks.
+            const float t = std::clamp((ratio - 1.f) / .5f, 0.f, 1.f);
+            gap *= t * t * (3 - 2 * t);
+        }
+        distance = p.deckDistance * (1.f + p.deckDepthScale * (ratio - 1.f)) + gap;
+    }
     return f.designEye + (onDeck - f.designEye) * (distance / p.deckDistance);
 }
 
@@ -268,6 +380,9 @@ DioramaRenderer::DioramaRenderer(const Assets &assets, DioramaPlacement placemen
         throw std::runtime_error("Diorama renderer needs GLES 3.0 instancing entry points");
     placement_.repair();
     frame_ = deckFrame(placement_, LogicalWidth, LogicalHeight);
+    active_.worldWidth = LogicalWidth;
+    active_.worldHeight = LogicalHeight;
+    active_.referenceHeight = LogicalHeight;
     spritePrograms_[0] = link(spriteVertexSource, spriteFragmentSource);
     std::string encoded = spriteFragmentSource;
     encoded.insert(encoded.find('\n') + 1, "#define PHOSPHOR_COLOR\n");
@@ -285,6 +400,9 @@ DioramaRenderer::DioramaRenderer(const Assets &assets, DioramaPlacement placemen
                 IntersectionBoost, MaximumWhitening, RadianceEncodingScale);
     glUniform1i(glGetUniformLocation(beamProgram_, "roundCull"), 1);
     glUniform1f(glGetUniformLocation(beamProgram_, "intensity"), BeamIntensity);
+    pointerProgram_ = link(pointerVertexSource, pointerFragmentSource);
+    glUseProgram(pointerProgram_);
+    glUniform1i(glGetUniformLocation(pointerProgram_, "sceneDepth"), 2);
     resolveProgram_ = link(beamResolveVertexSource, beamResolveFragmentSource);
     glUseProgram(resolveProgram_);
     glUniform1i(glGetUniformLocation(resolveProgram_, "radiance"), 0);
@@ -314,11 +432,26 @@ DioramaRenderer::DioramaRenderer(const Assets &assets, DioramaPlacement placemen
         glVertexAttribDivisor(i, 1);
     }
     glGenVertexArrays(1, &resolveVao_);
+    glGenVertexArrays(1, &pointerVao_);
+    glGenBuffers(1, &pointerBuffer_);
+    glBindVertexArray(pointerVao_);
+    glBindBuffer(GL_ARRAY_BUFFER, pointerBuffer_);
+    {
+        const int sizes[3]{3, 3, 4};
+        size_t at = 0;
+        for (unsigned i = 0; i < 3; ++i) {
+            glEnableVertexAttribArray(i);
+            glVertexAttribPointer(i, sizes[i], GL_FLOAT, GL_FALSE, sizeof(PointerVertex),
+                                  reinterpret_cast<void *>(at));
+            at += size_t(sizes[i]) * sizeof(float);
+        }
+    }
     glBindVertexArray(0);
     glGenTextures(int(pages_.size()), pages_.data());
     glGenTextures(1, &rasterTexture_);
     glGenTextures(1, &radiance_);
     glGenTextures(1, &coverage_);
+    glGenTextures(1, &depth_);
     glGenFramebuffers(1, &accumulation_);
     reloadPages(assets);
 }
@@ -327,21 +460,24 @@ DioramaRenderer::~DioramaRenderer() {
         glDeleteProgram(p);
     glDeleteProgram(beamProgram_);
     glDeleteProgram(resolveProgram_);
-    const unsigned buffers[]{spriteBuffer_, beamBuffer_};
-    glDeleteBuffers(2, buffers);
-    const unsigned arrays[]{spriteVao_, beamVao_, resolveVao_};
-    glDeleteVertexArrays(3, arrays);
+    glDeleteProgram(pointerProgram_);
+    const unsigned buffers[]{spriteBuffer_, beamBuffer_, pointerBuffer_};
+    glDeleteBuffers(3, buffers);
+    const unsigned arrays[]{spriteVao_, beamVao_, resolveVao_, pointerVao_};
+    glDeleteVertexArrays(4, arrays);
     glDeleteTextures(int(pages_.size()), pages_.data());
-    const unsigned textures[]{rasterTexture_, radiance_, coverage_};
-    glDeleteTextures(3, textures);
+    const unsigned textures[]{rasterTexture_, radiance_, coverage_, depth_};
+    glDeleteTextures(4, textures);
     glDeleteFramebuffers(1, &accumulation_);
 }
 void DioramaRenderer::placement(const DioramaPlacement &placement) {
     placement_ = placement;
     placement_.repair();
 }
-void DioramaRenderer::source(const Canvas &canvas, bool original, double decorativeFrameOffset) {
+void DioramaRenderer::source(const Canvas &canvas, bool original, double decorativeFrameOffset,
+                             const DeckLayout &layout) {
     source_ = &canvas;
+    layout_ = layout;
     original_ = original;
     offset_ = std::clamp(decorativeFrameOffset, 0., 1.);
 }
@@ -382,31 +518,49 @@ void DioramaRenderer::prepareFrame(double) {
     glBindBuffer(GL_ARRAY_BUFFER, beamBuffer_);
     glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(beams_.size() * sizeof(BeamInstance)),
                  beams_.empty() ? nullptr : beams_.data(), GL_STREAM_DRAW);
+    buildPointer();
+    glBindBuffer(GL_ARRAY_BUFFER, pointerBuffer_);
+    glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(pointerVertices_.size() * sizeof(PointerVertex)),
+                 pointerVertices_.empty() ? nullptr : pointerVertices_.data(), GL_STREAM_DRAW);
     stats_.beams = beams_.size();
     stats_.spriteVertices = sprites_.size();
     stats_.commands = commands_.size();
 }
 
 void DioramaRenderer::build(const Canvas &src) {
-    frame_ = deckFrame(placement_, src.width(), src.height());
-    // Four planes through the design eye and the playfield edges: every layer
-    // stays inside the box the flat screen showed, at any head position.
+    active_ = layout_;
+    if (active_.worldWidth <= 0 || active_.worldHeight <= 0) {
+        active_ = {};
+        active_.worldWidth = src.width();
+        active_.worldHeight = src.height();
+        active_.pointerOnHud = layout_.pointerOnHud;
+    }
+    if (active_.referenceHeight <= 0)
+        active_.referenceHeight = active_.scale * float(src.height());
+    canvasWidth_ = float(src.width());
+    canvasHeight_ = float(src.height());
+    frame_ = deckFrame(placement_, active_.worldWidth, active_.worldHeight);
+    // Four planes through the design eye and the edges of what the canvas
+    // covers (the world, or a panel): the layers behind stay inside that box at
+    // any head position, like the flat scissor.
     const auto &f = frame_;
-    const Vec3 corners[4]{f.centre + f.right * (-f.width / 2) + f.up * (f.height / 2),
-                          f.centre + f.right * (f.width / 2) + f.up * (f.height / 2),
-                          f.centre + f.right * (f.width / 2) + f.up * (-f.height / 2),
-                          f.centre + f.right * (-f.width / 2) + f.up * (-f.height / 2)};
+    const float x0 = deckX(0), x1 = deckX(canvasWidth_), y0 = deckY(0), y1 = deckY(canvasHeight_);
+    const Vec3 corners[4]{deckPoint(placement_, f, x0, y0, 0, false),
+                          deckPoint(placement_, f, x1, y0, 0, false),
+                          deckPoint(placement_, f, x1, y1, 0, false),
+                          deckPoint(placement_, f, x0, y1, 0, false)};
     for (int i = 0; i < 4; ++i) {
         Vec3 n = normalize(cross(corners[i] - f.designEye, corners[(i + 1) % 4] - f.designEye));
         if (dot(n, f.centre - f.designEye) < 0)
             n = n * -1.f;
         // Half a logical pixel of slack keeps edge beams whole, like the flat scissor.
-        const float slack = .5f * f.width / f.logicalWidth;
+        const float slack = .5f * active_.scale * f.width / float(f.logicalWidth);
         clipPlanes_[size_t(i * 4)] = n.x;
         clipPlanes_[size_t(i * 4 + 1)] = n.y;
         clipPlanes_[size_t(i * 4 + 2)] = n.z;
         clipPlanes_[size_t(i * 4 + 3)] = -dot(n, f.designEye) + slack;
     }
+    hudRectCount_ = 0;
     sourceOriginal_ = original_;
     if (original_) {
         raster_.render(src, assets_);
@@ -435,14 +589,36 @@ void DioramaRenderer::build(const Canvas &src) {
         style.info[1] = 1;
         const float lw = float(w), lh = float(h);
         addQuad({{{0, 0}, {lw, 0}, {lw, lh}, {0, lh}}}, {0, 0, 1, 0, 1, 1, 0, 1}, style,
-                Kind::Sprites, rasterTexture_, false);
+                Kind::Sprites, rasterTexture_, Bucket::Play);
         return;
     }
+    const bool forward = placement_.tunnelForward > 0;
     Canvas sampled;
     const Canvas *c = &src;
     if (src.decorativeGrid().valid || src.starField().valid) {
         // Compact 3: CPU ramps that match the GPU grid's look, one plane per depth.
-        sampled = resampleDecoration(src, offset_, 3);
+        // With the tunnel on, planes keep coming past the playfield to game
+        // depth 128, and stars are kept a canvas beyond each edge.
+        sampled = src;
+        if (src.decorativeGrid().valid) {
+            auto grid = src.decorativeGrid();
+            if (forward) {
+                grid.nearestDepth = 512. * double(ForwardEndRatio);
+                grid.forwardMargin = 1;
+            }
+            Canvas replacement;
+            drawPreciseBackground(replacement, grid, offset_, 3);
+            sampled.decorativeGrid(grid);
+            sampled.replaceDecoration(replacement);
+        }
+        if (src.starField().valid) {
+            Canvas replacement;
+            if (forward)
+                drawPreciseStars(replacement, src.starField(), offset_, -240, -320, 480, 640);
+            else
+                drawPreciseStars(replacement, src.starField(), offset_);
+            sampled.replaceStars(replacement);
+        }
         c = &sampled;
     }
     if (c->clearColor()) {
@@ -451,46 +627,127 @@ void DioramaRenderer::build(const Canvas &src) {
         std::copy(ink.begin(), ink.end(), style.foreground);
         style.info[0] = 2;
         style.info[1] = 1;
-        const float lw = float(c->width()), lh = float(c->height());
-        addQuad({{{0, 0}, {lw, 0}, {lw, lh}, {0, lh}}}, {0, 0, 1, 0, 1, 1, 0, 1}, style,
-                Kind::Sprites, pages_[0], false);
+        addQuad({{{0, 0}, {canvasWidth_, 0}, {canvasWidth_, canvasHeight_}, {0, canvasHeight_}}},
+                {0, 0, 1, 0, 1, 1, 0, 1}, style, Kind::Sprites, pages_[0], Bucket::Play);
     }
     const auto &stars = c->starField();
     const auto &draws = c->draws();
-    stats_.nearestBackground = 1.e9f;
+    stats_.nearestBackground = stats_.nearestForward = 1.e9f;
+    // Draw order is layer order, far to near: there's no depth buffer, sprites
+    // cover what came before them and beams add light.
+    std::array<std::vector<uint32_t>, size_t(Bucket::Count)> lists;
+    std::array<std::array<float, 4>, 6> rects{};
+    std::array<int, 6> rectUsed{};
     for (size_t i = 0; i < draws.size(); ++i) {
         const auto &d = draws[i];
         if (d.referenceOnly || d.sheet == -4 || d.sheet == -2)
             continue;
-        const bool hud = d.hudAnchor != HudAnchor::None;
-        if (d.sheet == -3) {
-            const bool star = stars.valid && i >= stars.first && i < stars.last;
-            Draw beam = d;
-            // Far stars fade in over the last quarter of their travel, so the
-            // wrap back to the far end never pops. Grid planes already shade
-            // their farthest plane darkest.
-            if (star && d.depth > 0)
-                beam.energy *= std::clamp((12.f - d.depth) / 3.f, 0.f, 1.f);
-            addBeam(beam, d.decorative || star, hud);
-        } else
-            addSprite(d, hud);
+        const bool star = stars.valid && i >= stars.first && i < stars.last;
+        const auto where = bucket(d, star);
+        lists[size_t(where)].push_back(uint32_t(i));
+        if (where != Bucket::Hud)
+            continue;
+        // One rectangle per HUD group (each anchor, screen text, the rest).
+        const int group = d.vrLayer == VrLayer::Screen ? 5 : int(d.hudAnchor);
+        const float ax = deckX(d.x), ay = deckY(d.y),
+                    bx = deckX(d.sheet == -3 ? d.endX : d.x + d.width),
+                    by = deckY(d.sheet == -3 ? d.endY : d.y + d.height);
+        auto &r = rects[size_t(group)];
+        const std::array<float, 4> box{std::min(ax, bx), std::min(ay, by), std::max(ax, bx),
+                                       std::max(ay, by)};
+        if (!rectUsed[size_t(group)])
+            r = box;
+        else
+            r = {std::min(r[0], box[0]), std::min(r[1], box[1]), std::max(r[2], box[2]),
+                 std::max(r[3], box[3])};
+        rectUsed[size_t(group)] = 1;
     }
+    for (size_t g = 0; g < rects.size(); ++g)
+        if (rectUsed[g]) {
+            const float m = 3 * active_.scale; // a little room around the glyphs
+            const std::array<float, 4> r{rects[g][0] - m, rects[g][1] - m, rects[g][2] + m,
+                                         rects[g][3] + m};
+            std::copy(r.begin(), r.end(), hudRects_.begin() + hudRectCount_ * 4);
+            ++hudRectCount_;
+        }
+    for (size_t b = 0; b < lists.size(); ++b)
+        for (uint32_t i : lists[b])
+            addDraw(draws[i], stars.valid && i >= stars.first && i < stars.last, Bucket(b));
     if (stats_.nearestBackground > 1.e8f)
         stats_.nearestBackground = 0;
+    if (stats_.nearestForward > 1.e8f)
+        stats_.nearestForward = 0;
 }
 
-void DioramaRenderer::addBeam(const Draw &d, bool background, bool hud) {
+DioramaRenderer::Bucket DioramaRenderer::bucket(const Draw &d, bool star) const {
+    if (d.hudAnchor != HudAnchor::None || d.vrLayer == VrLayer::Screen)
+        return Bucket::Hud;
+    if (d.sheet == -3) {
+        const bool background = d.decorative || star;
+        // In front of the playfield in the game's own perspective: tunnel planes
+        // past game depth 512, stars inside period / 12, glyphs under scale 4096.
+        if (d.depth > 0 && d.depth < 1 && placement_.tunnelForward > 0)
+            return Bucket::Forward;
+        if (background || d.depth > 1)
+            return Bucket::Behind;
+    }
+    switch (d.vrLayer) {
+    case VrLayer::Effect1:
+        return Bucket::Effect1;
+    case VrLayer::Effect2:
+        return Bucket::Effect2;
+    case VrLayer::Effect3:
+        return Bucket::Effect3;
+    default:
+        return Bucket::Play;
+    }
+}
+
+void DioramaRenderer::addDraw(const Draw &d, bool star, Bucket where) {
+    if (where >= Bucket::Effect1 && where <= Bucket::Effect3)
+        ++stats_.effectDraws;
+    if (d.sheet != -3) {
+        addSprite(d, where);
+        return;
+    }
+    Draw beam = d;
+    // Far stars fade in over the last quarter of their travel, so the wrap back
+    // to the far end never pops. Grid planes already shade their farthest plane
+    // darkest.
+    if (star && d.depth > 0)
+        beam.energy *= std::clamp((12.f - d.depth) / 3.f, 0.f, 1.f);
+    addBeam(beam, d.decorative || star, where);
+}
+
+namespace {
+int liftOf(int where) { return where >= 2 && where <= 4 ? where - 1 : 0; }
+} // namespace
+
+void DioramaRenderer::addBeam(const Draw &d, bool background, Bucket where) {
     const bool point = d.x == d.endX && d.y == d.endY,
                gridDot = d.decorative && d.patternedBeam && point;
     const int profile = gridDot ? 2 : d.patternedBeam ? 1 : 0;
     const auto c = expand565(d.rampSteps ? d.rampEndColor : d.color, false);
-    const float energy = d.energy * (gridDot ? 2.5f : 1.f);
+    float energy = d.energy * (gridDot ? 2.5f : 1.f);
     if (std::max({c.r, c.g, c.b}) == 0 || energy <= 0)
         return;
+    const bool hud = where == Bucket::Hud;
+    const int lift = liftOf(int(where));
+    if (where == Bucket::Forward) {
+        // Gone before it reaches the face.
+        const float distance = forwardDistance(placement_, d.depth);
+        energy *= forwardFade(placement_, distance);
+        if (energy <= 0)
+            return;
+        stats_.nearestForward = std::min(stats_.nearestForward, distance);
+        ++stats_.forwardBeams;
+    }
     BeamInstance b{};
     const bool layered = background || d.depth > 0;
-    const Vec3 a = deckPoint(placement_, frame_, d.x, d.y, d.depth, background, hud),
-               e = deckPoint(placement_, frame_, d.endX, d.endY, d.depth, background, hud);
+    const Vec3 a = deckPoint(placement_, frame_, deckX(d.x), deckY(d.y), d.depth, background, hud,
+                             lift),
+               e = deckPoint(placement_, frame_, deckX(d.endX), deckY(d.endY), d.depth, background,
+                             hud, lift);
     b.a[0] = a.x, b.a[1] = a.y, b.a[2] = a.z;
     b.b[0] = e.x, b.b[1] = e.y, b.b[2] = e.z;
     b.tint[0] = c.r / 255.f, b.tint[1] = c.g / 255.f, b.tint[2] = c.b / 255.f;
@@ -508,8 +765,10 @@ void DioramaRenderer::addBeam(const Draw &d, bool background, bool hud) {
     b.style[0] = (profile ? 1.4f : 2.f) * d.beamWidth * (d.patternedBeam && point ? 2.f / 1.4f : 1.f);
     b.style[1] = gridDot ? .42f : profile == 1 ? .14f : .38f;
     b.style[2] = gridDot ? 3.f : profile == 1 ? 2.f : 4.f;
-    b.style[3] = hud ? 0.f : 1.f;
-    if (layered && !hud) {
+    // Behind and on the playfield: clipped to its box. Effects and the HUD:
+    // unclipped. In front: free of the box, held out of the HUD.
+    b.style[3] = where == Bucket::Forward ? 2.f : (hud || lift) ? 0.f : 1.f;
+    if (layered && where == Bucket::Behind) {
         const Vec3 v = a - frame_.designEye;
         const float distance = std::sqrt(dot(v, v));
         if (background) {
@@ -526,25 +785,30 @@ void DioramaRenderer::addBeam(const Draw &d, bool background, bool hud) {
 
 void DioramaRenderer::addQuad(const std::array<std::array<float, 2>, 4> &logical,
                               const std::array<float, 8> &uv, const SpriteVertex &style, Kind kind,
-                              unsigned texture, bool hud) {
-    if (commands_.empty() || commands_.back().kind != kind || commands_.back().texture != texture)
-        commands_.push_back({kind, texture, sprites_.size(), 0});
+                              unsigned texture, Bucket where) {
+    const bool hud = where == Bucket::Hud;
+    const int lift = liftOf(int(where));
+    const bool depth = (hud || lift) && kind == Kind::Sprites;
+    if (commands_.empty() || commands_.back().kind != kind || commands_.back().texture != texture ||
+        commands_.back().depth != depth)
+        commands_.push_back({kind, texture, sprites_.size(), 0, depth});
     for (int k : {0, 1, 2, 0, 2, 3}) {
         SpriteVertex v = style;
-        const Vec3 p = deckPoint(placement_, frame_, logical[size_t(k)][0], logical[size_t(k)][1],
-                                 0, false, hud);
+        const Vec3 p = deckPoint(placement_, frame_, deckX(logical[size_t(k)][0]),
+                                 deckY(logical[size_t(k)][1]), 0, false, hud, lift);
         v.position[0] = p.x, v.position[1] = p.y, v.position[2] = p.z;
         v.uv[0] = uv[size_t(k * 2)];
         v.uv[1] = uv[size_t(k * 2 + 1)];
-        v.info[2] = hud ? 0.f : 1.f;
+        v.info[2] = hud || lift ? 0.f : 1.f;
+        v.info[3] = depth ? 1.f : 0.f;
         sprites_.push_back(v);
     }
     commands_.back().count += 6;
 }
 
-void DioramaRenderer::addSprite(const Draw &source, bool hud) {
+void DioramaRenderer::addSprite(const Draw &source, Bucket where) {
     Draw d = source;
-    const float lw = float(frame_.logicalWidth), lh = float(frame_.logicalHeight);
+    const float lw = canvasWidth_, lh = canvasHeight_;
     SpriteVertex style{};
     if (d.sheet == -1 && !d.smoothIntro) {
         const auto ink = colour(d.color, true, d.opacity);
@@ -554,7 +818,7 @@ void DioramaRenderer::addSprite(const Draw &source, bool hud) {
         style.info[1] = 1;
         addQuad({{{d.x, d.y}, {d.x + d.width, d.y}, {d.x + d.width, d.y + d.height},
                   {d.x, d.y + d.height}}},
-                {0, 0, 1, 0, 1, 1, 0, 1}, style, Kind::Sprites, pages_[0], hud);
+                {0, 0, 1, 0, 1, 1, 0, 1}, style, Kind::Sprites, pages_[0], where);
         return;
     }
     if (d.smoothIntro) {
@@ -562,7 +826,7 @@ void DioramaRenderer::addSprite(const Draw &source, bool hud) {
         style.info[1] = 1;
         const float v0 = -d.y / d.height, v1 = (lh - d.y) / d.height;
         addQuad({{{0, 0}, {lw, 0}, {lw, lh}, {0, lh}}}, {0, v0, 1, v0, 1, v1, 0, v1}, style,
-                Kind::Sprites, pages_[0], hud);
+                Kind::Sprites, pages_[0], where);
         return;
     }
     if (d.sheet < 0 || size_t(d.sheet) >= pages_.size())
@@ -601,12 +865,12 @@ void DioramaRenderer::addSprite(const Draw &source, bool hud) {
         glow.step[1] = 1.5f / th;
         const float gu = 2 / tw, gv = 2 / th;
         addQuad(corners(2), {u0 - gu, v0 - gv, u1 + gu, v0 - gv, u1 + gu, v1 + gv, u0 - gu, v1 + gv},
-                glow, Kind::Glow, pages_[size_t(d.sheet)], hud);
+                glow, Kind::Glow, pages_[size_t(d.sheet)], where);
     }
     style.info[0] = d.paint.keyed ? 1.f : 0.f;
     style.info[1] = d.opacity * (d.silhouette ? .55f : 1.f);
     addQuad(corners(0), {u0, v0, u1, v0, u1, v1, u0, v1}, style, Kind::Sprites,
-            pages_[size_t(d.sheet)], hud);
+            pages_[size_t(d.sheet)], where);
 }
 
 void DioramaRenderer::ensureTargets(int width, int height) {
@@ -625,7 +889,13 @@ void DioramaRenderer::ensureTargets(int width, int height) {
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     }
+    glBindTexture(GL_TEXTURE_2D, depth_);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, width, height, 0, GL_DEPTH_COMPONENT,
+                 GL_UNSIGNED_INT, nullptr);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     glBindFramebuffer(GL_FRAMEBUFFER, accumulation_);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, depth_, 0);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, radiance_, 0);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_TEXTURE_2D, coverage_, 0);
     const GLenum attachments[]{GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1};
@@ -653,6 +923,9 @@ void DioramaRenderer::renderEye(int, const EyeView &view) {
         glViewport(0, 0, view.width, view.height);
         glClearBufferfv(GL_COLOR, 0, zero);
         glClearBufferfv(GL_COLOR, 1, zero);
+        const GLfloat far = 1;
+        glDepthMask(GL_TRUE);
+        glClearBufferfv(GL_DEPTH, 0, &far);
     } else {
         glBindFramebuffer(GL_FRAMEBUFFER, view.framebuffer);
         glViewport(0, 0, view.width, view.height);
@@ -662,7 +935,9 @@ void DioramaRenderer::renderEye(int, const EyeView &view) {
     // Lines keep the angular width they'd have on a flat screen the size of the
     // playfield: 2 px per 720 px of playfield height.
     const float focal = view.projection[5] * view.height * .5f;
-    const float beamScale = focal * frame_.height / placement_.deckDistance / 720.f;
+    // On the world deck that's the flat game's screen height, not the world's.
+    const float beamScale = focal * frame_.height * (active_.referenceHeight / frame_.logicalHeight) /
+                            placement_.deckDistance / 720.f;
     const unsigned sprite = spritePrograms_[phosphor ? 1 : 0];
     glUseProgram(sprite);
     glUniformMatrix4fv(glGetUniformLocation(sprite, "viewProjection"), 1, GL_FALSE,
@@ -679,6 +954,21 @@ void DioramaRenderer::renderEye(int, const EyeView &view) {
     glUniform3f(glGetUniformLocation(beamProgram_, "deckNormal"), frame_.normal.x,
                 frame_.normal.y, frame_.normal.z);
     glUniform4fv(glGetUniformLocation(beamProgram_, "clipPlanes"), 4, clipPlanes_.data());
+    {
+        const auto &f = frame_;
+        const Vec3 hud = f.centre + f.normal * placement_.hudPlane();
+        glUniform3f(glGetUniformLocation(beamProgram_, "eyePosition"), view.eyePosition[0],
+                    view.eyePosition[1], view.eyePosition[2]);
+        glUniform3f(glGetUniformLocation(beamProgram_, "hudCentre"), hud.x, hud.y, hud.z);
+        glUniform3f(glGetUniformLocation(beamProgram_, "hudNormal"), f.normal.x, f.normal.y,
+                    f.normal.z);
+        glUniform3f(glGetUniformLocation(beamProgram_, "hudRight"), f.right.x, f.right.y, f.right.z);
+        glUniform3f(glGetUniformLocation(beamProgram_, "hudUp"), f.up.x, f.up.y, f.up.z);
+        glUniform4f(glGetUniformLocation(beamProgram_, "hudSize"), f.width, f.height,
+                    float(f.logicalWidth), float(f.logicalHeight));
+        glUniform4fv(glGetUniformLocation(beamProgram_, "hudRects"), 6, hudRects_.data());
+        glUniform1i(glGetUniformLocation(beamProgram_, "hudCount"), hudRectCount_);
+    }
     glActiveTexture(GL_TEXTURE0);
     unsigned program = 0;
     for (const auto &command : commands_) {
@@ -696,9 +986,18 @@ void DioramaRenderer::renderEye(int, const EyeView &view) {
                 offset += size_t(sizes[i]) * sizeof(float);
             }
             glBlendFuncSeparate(GL_ONE, GL_ONE_MINUS_SRC_COLOR, GL_ONE, GL_ONE);
+            glDisable(GL_DEPTH_TEST);
             glDrawArraysInstanced(GL_TRIANGLES, 0, 6, GLsizei(command.count));
             continue;
         }
+        // Lifted sprites leave their depth for the pointer: they're drawn far
+        // to near, so the last write is the nearest. Nothing is depth-tested.
+        if (command.depth && phosphor) {
+            glEnable(GL_DEPTH_TEST);
+            glDepthFunc(GL_ALWAYS);
+            glDepthMask(GL_TRUE);
+        } else
+            glDisable(GL_DEPTH_TEST);
         if (program != sprite)
             glUseProgram(program = sprite);
         glBindVertexArray(spriteVao_);
@@ -725,8 +1024,87 @@ void DioramaRenderer::renderEye(int, const EyeView &view) {
         glDrawArrays(GL_TRIANGLES, 0, 3);
         glEnable(GL_BLEND);
     }
+    glDisable(GL_DEPTH_TEST);
+    drawPointer(viewProjection.data(), view.width, view.height, phosphor);
     glBindVertexArray(0);
     glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+}
+
+void DioramaRenderer::buildPointer() {
+    pointerVertices_.clear();
+    stats_.pointerShown = stats_.pointerOnDeck = false;
+    if (!pointer_.visible)
+        return;
+    const auto &r = pointer_.aim;
+    const Vec3 o{r.origin[0], r.origin[1], r.origin[2]}, d{r.direction[0], r.direction[1],
+                                                          r.direction[2]};
+    const auto &f = frame_;
+    // Same plane playfieldPoint hits: the deck, or the HUD plane under a pause menu.
+    const float lift = layout_.pointerOnHud ? placement_.hudPlane() : 0.f;
+    const Vec3 centre = f.centre + f.normal * lift;
+    float length = 1.5f;
+    const float denom = dot(d, f.normal);
+    bool onDeck = false;
+    Vec3 hit{};
+    if (denom < -1.e-6f) {
+        const float t = dot(centre - o, f.normal) / denom;
+        const Vec3 local = o + d * t - centre;
+        const float u = dot(local, f.right) / f.width, v = dot(local, f.up) / f.height;
+        if (t > 0 && std::abs(u) <= .5f && std::abs(v) <= .5f) {
+            onDeck = true;
+            hit = o + d * t;
+            length = std::max(t - .02f, 0.f); // ends a couple of cm short
+        }
+    }
+    stats_.pointerShown = true;
+    stats_.pointerOnDeck = onDeck;
+    // Beam: from the controller, expanded 1.5 px either side per eye.
+    const Vec3 a = o + d * .03f, b = o + d * std::max(length, .04f);
+    auto beam = [&](const Vec3 &p, const Vec3 &q, float side, float along) {
+        PointerVertex v{};
+        v.position[0] = p.x, v.position[1] = p.y, v.position[2] = p.z;
+        v.other[0] = q.x, v.other[1] = q.y, v.other[2] = q.z;
+        v.info[0] = 0;
+        v.info[1] = side * 1.5f;
+        v.info[2] = side;
+        v.info[3] = along;
+        pointerVertices_.push_back(v);
+    };
+    // The shader flips the far end's offset, whose direction points back.
+    beam(a, b, -1, 0), beam(a, b, 1, 0), beam(b, a, 1, 1);
+    beam(a, b, -1, 0), beam(b, a, 1, 1), beam(b, a, -1, 1);
+    if (!onDeck)
+        return;
+    // Dot: flat on the surface, 1 cm toward the viewer, 7 mm across.
+    const Vec3 c = hit + f.normal * .01f;
+    const float radius = .0035f;
+    const float corner[6][2]{{-1, -1}, {1, -1}, {1, 1}, {-1, -1}, {1, 1}, {-1, 1}};
+    for (const auto &k : corner) {
+        PointerVertex v{};
+        const Vec3 p = c + f.right * (k[0] * radius) + f.up * (k[1] * radius);
+        v.position[0] = p.x, v.position[1] = p.y, v.position[2] = p.z;
+        v.info[0] = 1;
+        v.info[2] = k[0];
+        v.info[3] = k[1];
+        pointerVertices_.push_back(v);
+    }
+}
+
+void DioramaRenderer::drawPointer(const float *viewProjection, int width, int height, bool depth) {
+    if (pointerVertices_.empty())
+        return;
+    glUseProgram(pointerProgram_);
+    glUniformMatrix4fv(glGetUniformLocation(pointerProgram_, "viewProjection"), 1, GL_FALSE,
+                       viewProjection);
+    glUniform2f(glGetUniformLocation(pointerProgram_, "viewportSize"), float(width), float(height));
+    glUniform1f(glGetUniformLocation(pointerProgram_, "useDepth"), depth ? 1.f : 0.f);
+    glActiveTexture(GL_TEXTURE2);
+    glBindTexture(GL_TEXTURE_2D, depth_);
+    glActiveTexture(GL_TEXTURE0);
+    glBindVertexArray(pointerVao_);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    glDrawArrays(GL_TRIANGLES, 0, GLsizei(pointerVertices_.size()));
 }
 
 bool DioramaRenderer::playfieldPoint(const Ray &ray, float &x, float &y) const {
@@ -736,10 +1114,12 @@ bool DioramaRenderer::playfieldPoint(const Ray &ray, float &x, float &y) const {
     const float denom = dot(d, f.normal);
     if (denom > -1.e-6f) // parallel, or meeting the deck from behind
         return false;
-    const float t = dot(f.centre - o, f.normal) / denom;
+    // Pause menus sit on the HUD plane; everything else is pointed at on the deck.
+    const Vec3 centre = f.centre + f.normal * (layout_.pointerOnHud ? placement_.hudPlane() : 0.f);
+    const float t = dot(centre - o, f.normal) / denom;
     if (t <= 0)
         return false;
-    const Vec3 local = o + d * t - f.centre;
+    const Vec3 local = o + d * t - centre;
     const float u = dot(local, f.right) / f.width + .5f, v = .5f - dot(local, f.up) / f.height;
     if (u < 0 || u > 1 || v < 0 || v > 1)
         return false;

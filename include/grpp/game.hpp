@@ -36,6 +36,9 @@ class Game {
     void renderNative(bool referenceBackground = true,
                       bool actors = true); // Pure command generation from the current live state.
     Canvas expandedCanvas();               // Original pan/projection, with extended actor clipping.
+    // VR only: the whole world (worldWidth x worldHeight) from a fixed centred
+    // camera, HUD at the world's edges. Draws from copies; never touches state.
+    Canvas worldCanvas();
     const Canvas &canvas() const { return canvas_; }
     const EntityPool &entities() const { return pool_; }
     const PlayerState &player() const { return player_; }

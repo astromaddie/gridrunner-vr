@@ -35,7 +35,8 @@ void stroke(Canvas &c, double ax, double ay, double bx, double by, uint16_t colo
     c.markDecorativeLast();
 }
 void pattern(Canvas &out, uint32_t color, double anchorX, double anchorY, double spacing, double rx,
-             double ry, int shades, int mode, float energy, int width, int height, int compact) {
+             double ry, int shades, int mode, float energy, double left, double top, double right,
+             double bottom, int compact) {
     std::array<uint16_t, 33> colors{};
     uint32_t r = 0, g = 0, b = 0;
     const uint32_t dr = ((color >> 8) & 0xff0000u) / uint32_t(shades),
@@ -50,10 +51,10 @@ void pattern(Canvas &out, uint32_t color, double anchorX, double anchorY, double
     }
     const double stepX = rx / shades, stepY = ry / shades;
     // Stable lattice indices avoid modulo-origin jumps as spacing changes.
-    const int firstX = int(std::ceil((-rx - 1 - anchorX) / spacing)),
-              lastX = int(std::floor((width + rx + 1 - anchorX) / spacing));
-    const int firstY = int(std::ceil((-ry - 1 - anchorY) / spacing)),
-              lastY = int(std::floor((height + ry + 1 - anchorY) / spacing));
+    const int firstX = int(std::ceil((left - rx - 1 - anchorX) / spacing)),
+              lastX = int(std::floor((right + rx + 1 - anchorX) / spacing));
+    const int firstY = int(std::ceil((top - ry - 1 - anchorY) / spacing)),
+              lastY = int(std::floor((bottom + ry + 1 - anchorY) / spacing));
     for (int ix = firstX; ix <= lastX; ++ix)
         for (int iy = firstY; iy <= lastY; ++iy) {
             const double x = anchorX + ix * spacing, y = anchorY + iy * spacing;
@@ -148,7 +149,8 @@ std::vector<GridPlane> projectGrid(const DecorativeGrid &grid, double frameOffse
     if (!std::isfinite(grid.frame) || !std::isfinite(grid.advance) ||
         !std::isfinite(grid.advancePerFrame) || !std::isfinite(grid.worldX) ||
         !std::isfinite(grid.worldY) || std::abs(grid.worldX) > 1.e12 ||
-        std::abs(grid.worldY) > 1.e12)
+        std::abs(grid.worldY) > 1.e12 || !(grid.nearestDepth > 0 && grid.nearestDepth <= 512) ||
+        !(grid.forwardMargin >= 0 && grid.forwardMargin <= 8))
         throw std::invalid_argument("Invalid decorative projection");
     for (int i = 0; i < 4; ++i)
         if (grid.pattern[size_t(i)] < 0 || grid.pattern[size_t(i)] > 31)
@@ -164,7 +166,10 @@ std::vector<GridPlane> projectGrid(const DecorativeGrid &grid, double frameOffse
         double phase = std::fmod(time, 512.);
         if (phase < 0)
             phase += 512.;
-        for (double depth = 4096 - phase + count * 512.; depth > 512.; depth -= 512.) {
+        // The flat game drops a plane when it reaches the playfield (512). The VR
+        // diorama lowers nearestDepth so planes keep coming past it.
+        for (double depth = 4096 - phase + count * 512.; depth > grid.nearestDepth;
+             depth -= 512.) {
             const int index = int(std::llround((4096 - phase + count * 512. - depth) / 512.)) + 1;
             // Use the original fixed-point shade accumulation, including its
             // fractional channel increments, rather than integer RGB division.
@@ -212,8 +217,11 @@ void drawPreciseBackground(Canvas &canvas, const DecorativeGrid &grid, double fr
     }
     for (const auto &p : planes) {
         const auto first = canvas.draws().size();
+        // Planes in front of the playfield (VR only) aren't held in by its edges.
+        const double margin = p.spacing > grid.projection / 512. ? grid.forwardMargin : 0;
         pattern(canvas, p.color, p.x, p.y, p.spacing, p.rx, p.ry, p.shades, p.mode, p.energy,
-                grid.width, grid.height, compact);
+                -margin * grid.width, -margin * grid.height, (1 + margin) * grid.width,
+                (1 + margin) * grid.height, compact);
         // The plane's own projection depth, relative to the nearest plane (512).
         canvas.depthSince(first, float(grid.projection / p.spacing / 512.));
     }
@@ -233,8 +241,10 @@ void drawPreciseStars(Canvas &canvas, const DecorativeStars &field, double frame
         if (x > left && x < right && y > top && y < bottom) {
             canvas.beam(float(x + .5), float(y + .5), float(x + .5), float(y + .5), 0xffff, 1.f,
                         1.f);
-            // VR depth: stars travel from 12x the playfield distance to the playfield.
-            canvas.depthSince(canvas.draws().size() - 1, float(1. + 11. * depth / period));
+            // VR depth: the game projects stars by 1/z, so true depth is z itself,
+            // scaled to put the farthest at 12x the playfield distance. Stars
+            // nearer than period / 12 are in front of the playfield.
+            canvas.depthSince(canvas.draws().size() - 1, float(12. * depth / period));
         }
     }
 }

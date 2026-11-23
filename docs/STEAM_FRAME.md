@@ -66,6 +66,11 @@ the distance in stereo. Its pitch is a setting: 0° is upright, and tilting it b
 lays the whole diorama down like a table, for trying a tilted deck later. The ship
 follows where the controller points on the playfield, like touch Control 1.
 
+After the first wear (same day) the deck shows the whole world at once instead of the
+panning phone-shaped window, 1.2 m wide at 1.5 m, and the tunnel keeps coming past the
+playfield toward you while explosions and the like rise off it in three layers. Menus get a
+pointer beam. Details and the reasons for the numbers are in `VR_ARCHITECTURE.md`.
+
 `include/grpp/vr_view.hpp` is the seam between the VR host and the renderer. The diorama
 renderer, its key map and evidence are in `VR_ARCHITECTURE.md`.
 
@@ -187,7 +192,7 @@ gamepad still works alongside.
 
 | Frame control | Game |
 | --- | --- |
-| Right controller aim | Absolute ship target on the playfield (like touch Control 1), menu pointer |
+| Right controller aim | Absolute ship target anywhere in the world (like touch Control 1), menu pointer with a beam |
 | R trigger | Like the left mouse button on the pointed spot: menu select, secondary fire in Arse on Fire |
 | A | Confirm, bomb |
 | B | Secondary fire in Arse on Fire, back in menus |

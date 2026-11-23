@@ -176,7 +176,40 @@ struct Session {
                (mode == SessionMode::Frontend && frontend &&
                 (frontend->view() == FrontendView::Playing || frontend->watchingReplay()));
     }
+#ifdef GRPP_VR
+    const Game &activeGame() const {
+        return mode == SessionMode::Frontend && frontend ? frontend->game() : game;
+    }
+    // The headset shows the whole world at once in play. Original keeps its
+    // raster of the panning view, as a panel.
+    bool vrWorld() const { return playing() && !reference; }
+#endif
     void draw() {
+#ifdef GRPP_VR
+        if (vrWorld()) {
+            // Game::worldCanvas draws the actors itself from copies; the regular
+            // pass only refreshes the background recipe and HUD.
+            if (mode == SessionMode::Frontend)
+                frontend->preparePresentation(false, false);
+            else if (mode == SessionMode::DirectPlay)
+                game.renderNative(false, false);
+            canvas = mode == SessionMode::DirectPlay ? game.worldCanvas() : frontend->worldCanvas();
+            Canvas overlay;
+            if (mode == SessionMode::DirectPlay && game.phase() == GamePhase::GameOver) {
+                overlay.fill({8, 276, 224, 20}, 0);
+                overlay.text("TAP / ENTER / A TO RESTART", 16, 282);
+            }
+            if (paused)
+                pauseMenu.draw(overlay);
+            if (!overlay.draws().empty()) {
+                // Screen UI on the HUD plane, centred on the world.
+                const auto first = canvas.draws().size();
+                canvas.centeredUi(overlay);
+                canvas.vrLayerSince(first, VrLayer::Screen);
+            }
+            return;
+        }
+#endif
         const bool referenceBackground = reference,
                    ordinaryActors = !settings.expanded || !playing();
         if (mode == SessionMode::Frontend)
@@ -430,10 +463,11 @@ int run(const Options &opt) {
             s.assets, vrPlacement,
             [](const char *name) { return reinterpret_cast<void *>(SDL_GL_GetProcAddress(name)); });
         SDL_Log("[vr] eye renderer: diorama, deck %.2f m away at %.2f m, %.2f m wide, depth %.2f, "
-                "pitch %.1f deg",
+                "pitch %.1f deg, tunnel forward %.2f, effect lift %.2f m, near fade %.2f m",
                 double(vrPlacement.deckDistance), double(vrPlacement.deckHeight),
                 double(vrPlacement.deckWidth), double(vrPlacement.deckDepthScale),
-                double(vrPlacement.deckPitch));
+                double(vrPlacement.deckPitch), double(vrPlacement.tunnelForward),
+                double(vrPlacement.effectLift), double(vrPlacement.nearFade));
     }
     grpp::vr::EyeRenderer *eyeRenderer = vrDiorama ? static_cast<grpp::vr::EyeRenderer *>(vrDiorama.get())
                                                    : eyeRendererOwner.get();
@@ -1326,18 +1360,35 @@ int run(const Options &opt) {
             // touch Control 1. It takes over when the controller moves.
             float hx = 0, hy = 0;
             const bool hit = pad.aimValid && eyeRenderer->playfieldPoint(pad.aim, hx, hy);
+            // The hit is on the deck, which is the world's size. In play the craft
+            // sits at camera + x with the camera at x (Game::sourceStep), so a world
+            // point W is the game's pointer W / 2. The pause menu is centred on the
+            // world. Panels (menus, Original) map back through their own scale.
+            float gx = hx, gy = hy, mx = hx, my = hy;
+            if (vrDiorama) {
+                const auto &layout = vrDiorama->layout();
+                if (layout.world) {
+                    gx = hx * .5f;
+                    gy = hy * .5f;
+                    mx = hx - float(layout.worldWidth - s.fieldWidth()) * .5f;
+                    my = hy - float(layout.worldHeight - s.fieldHeight()) * .5f;
+                } else if (layout.worldWidth > 0 && layout.scale > 0) {
+                    gx = mx = (hx - layout.originX) / layout.scale;
+                    gy = my = (hy - layout.originY) / layout.scale;
+                }
+            }
             if (hit && (std::fabs(hx - vrLastHitX) > .35f || std::fabs(hy - vrLastHitY) > .35f ||
                         (pad.trigger && !vrPrevious.trigger))) {
                 vrLastHitX = hx;
                 vrLastHitY = hy;
                 s.pointerPause = false;
-                s.menuX = hx;
-                s.menuY = hy;
-                lastPointerNX = hx / float(s.fieldWidth());
-                lastPointerNY = hy / float(s.fieldHeight());
+                s.menuX = mx;
+                s.menuY = my;
+                lastPointerNX = gx / float(s.fieldWidth());
+                lastPointerNY = gy / float(s.fieldHeight());
                 if (!s.paused) {
-                    s.pointerX = std::clamp(hx, 0.f, float(s.fieldWidth() - 1));
-                    s.pointerY = std::clamp(hy, 0.f, float(s.fieldHeight() - 1));
+                    s.pointerX = std::clamp(gx, 0.f, float(s.fieldWidth() - 1));
+                    s.pointerY = std::clamp(gy, 0.f, float(s.fieldHeight() - 1));
                 }
                 pointerActive = true;
             }
@@ -1621,9 +1672,19 @@ int run(const Options &opt) {
         vrHost->frame(*eyeRenderer, [&](const grpp::vr::FrameTiming &) {
             // Shared presentation state, once per XR frame; the game isn't advanced.
             s.draw();
+            const bool world = s.vrWorld();
             if (focused && !s.paused)
                 measureDecoration();
-            decorativeCamera.apply(s.canvas, decorativeCameraFraction);
+            // The whole-world view has a fixed camera; only the panning view interpolates it.
+            if (!world)
+                decorativeCamera.apply(s.canvas, decorativeCameraFraction);
+            // The pointer, from the aim pose synced at this frame's display time. It
+            // shows in menus, pause and the frontend; in live play the craft is the
+            // cursor and fire is automatic, so a beam would only cover the action.
+            grpp::vr::PointerState pointerState;
+            pointerState.aim = vrHost->pad().aim;
+            pointerState.visible = vrHost->pad().aimValid && (!s.playing() || s.paused);
+            eyeRenderer->pointer(pointerState);
             if (vrDiorama) {
                 // Edition and stage changes swap the sprite pages, as for the flat renderer.
                 const uint64_t pagesKey =
@@ -1633,7 +1694,15 @@ int run(const Options &opt) {
                     vrPagesKey = pagesKey;
                     vrDiorama->reloadPages(s.assets);
                 }
-                vrDiorama->source(s.canvas, s.reference, decorativeOffset);
+                // The deck is the edition's world; play fills it, the rest is a panel.
+                const auto &player = s.activeGame().player();
+                auto layout = world ? grpp::vr::worldLayout(player.worldWidth(),
+                                                            player.worldHeight(), s.fieldHeight())
+                                    : grpp::vr::panelLayout(player.worldWidth(),
+                                                            player.worldHeight(), s.canvas.width(),
+                                                            s.canvas.height());
+                layout.pointerOnHud = world && s.paused;
+                vrDiorama->source(s.canvas, s.reference, decorativeOffset, layout);
             }
         });
         ++rendered;

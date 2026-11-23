@@ -66,6 +66,7 @@ class Frontend {
     const Game &game() const { return replayGame_ ? *replayGame_ : game_; }
     bool watchingReplay() const { return view_ == FrontendView::ReplayWatching; }
     Canvas expandedCanvas() { return activeGame().expandedCanvas(); }
+    Canvas worldCanvas() { return activeGame().worldCanvas(); }
     FrontendView view() const { return view_; }
     const Scores &scores() const { return scores_; }
     const std::vector<std::array<int, 4>> &menuBounds() const { return bounds_; }
