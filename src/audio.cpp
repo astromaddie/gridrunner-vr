@@ -8,7 +8,7 @@
 #include <string>
 
 namespace grpp {
-Audio::Audio(const std::filesystem::path &root, bool arse) {
+Audio::Audio(const std::filesystem::path &root, bool arse, bool device) {
     const SDL_AudioSpec destination{SDL_AUDIO_F32, 2, 48000};
     const char *extra[] = {"sw1.wav", "sw2.wav", "sw3.wav", "sw4.wav", "sw5.wav",
                            "sh1.wav", "sh2.wav", "sh3.wav", "sh4.wav"};
@@ -36,6 +36,8 @@ Audio::Audio(const std::filesystem::path &root, bool arse) {
         std::memcpy(samples_[i].data(), converted, size_t(convertedLength));
         SDL_free(converted);
     }
+    if (!device)
+        return;
     stream_ =
         SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &destination, callback, this);
     if (!stream_)
@@ -67,32 +69,41 @@ void Audio::stop() {
 void SDLCALL Audio::callback(void *userdata, SDL_AudioStream *stream, int additional, int) {
     static_cast<Audio *>(userdata)->feed(stream, additional);
 }
+void Audio::render(float *mix, int count) {
+    std::fill_n(mix, count, 0.f);
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (size_t id = 0; id < voices_.size(); ++id) {
+            auto &voice = voices_[id];
+            const auto &sample = samples_[id];
+            for (int i = 0; i < count && voice.playing; ++i) {
+                if (voice.position == sample.size()) {
+                    if (voice.loop && !sample.empty())
+                        voice.position = 0;
+                    else {
+                        voice.playing = false;
+                        break;
+                    }
+                }
+                mix[i] += sample[voice.position++] * voice.gain;
+            }
+        }
+    }
+    double energy = 0;
+    for (int i = 0; i < count; ++i) {
+        mix[i] = std::clamp(mix[i], -1.f, 1.f);
+        energy += double(mix[i]) * mix[i];
+    }
+    // VR: the play pointer pulses with this (SoundPulse smooths it).
+    if (count > 0)
+        level_.store(float(std::sqrt(energy / count)), std::memory_order_relaxed);
+}
 void Audio::feed(SDL_AudioStream *stream, int additional) {
     // Fixed scratch space; no allocations on our audio thread.
     std::array<float, 2048> mix{};
     while (additional > 0) {
         const int count = std::min(int(mix.size()), (additional + 7) / 8 * 2);
-        std::fill_n(mix.begin(), count, 0.f);
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            for (size_t id = 0; id < voices_.size(); ++id) {
-                auto &voice = voices_[id];
-                const auto &sample = samples_[id];
-                for (int i = 0; i < count && voice.playing; ++i) {
-                    if (voice.position == sample.size()) {
-                        if (voice.loop && !sample.empty())
-                            voice.position = 0;
-                        else {
-                            voice.playing = false;
-                            break;
-                        }
-                    }
-                    mix[size_t(i)] += sample[voice.position++] * voice.gain;
-                }
-            }
-        }
-        for (int i = 0; i < count; ++i)
-            mix[size_t(i)] = std::clamp(mix[size_t(i)], -1.f, 1.f);
+        render(mix.data(), count);
         if (!SDL_PutAudioStreamData(stream, mix.data(), count * int(sizeof(float))))
             return;
         additional -= count * int(sizeof(float));

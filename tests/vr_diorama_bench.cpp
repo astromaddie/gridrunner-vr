@@ -8,6 +8,9 @@
 #include "grpp/game.hpp"
 #include "grpp/options_menu.hpp"
 #include "vr/diorama_renderer.hpp"
+#ifdef GRPP_VR_TRAIL_LAYER
+#include "audio.hpp"
+#endif
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
 #include <algorithm>
@@ -188,6 +191,11 @@ struct Timer {
     }
 };
 
+// GRPP_BENCH_ROUND_ONLY=1: only the trail, sequence, pointer and sound section
+// renders (a quick look while tuning; the other checks don't count then).
+bool roundOnly = false, roundActive = false;
+bool skipRender() { return roundOnly && !roundActive; }
+
 struct Bench {
     Assets &assets;
     DioramaRenderer renderer;
@@ -205,6 +213,10 @@ struct Bench {
     void frame(const Canvas &canvas, bool original, const Pose &pose, float tanHalf = 1.f,
                bool timed = false, const vr::DeckLayout &layout = {}) {
         renderer.source(canvas, original, 0, layout);
+        if (skipRender()) {
+            renderer.prepareFrame(0);
+            return;
+        }
         renderer.prepareFrame(0);
         for (int eye = 0; eye < 2; ++eye) {
             const auto view = eyeView(pose, (eye ? .5f : -.5f) * Ipd, tanHalf, EyeSize,
@@ -217,6 +229,8 @@ struct Bench {
         }
     }
     void dump(const std::string &name, bool both = true) {
+        if (skipRender())
+            return;
         const auto l = left.read();
         writePng(out / (name + "-left.png"), EyeSize, EyeSize, l);
         if (!both)
@@ -273,6 +287,7 @@ std::array<double, 2> project(const EyeView &v, Vec3 p) {
 int main(int argc, char **argv) {
     try {
         std::cout << std::unitbuf;
+        roundOnly = std::getenv("GRPP_BENCH_ROUND_ONLY") != nullptr;
         check(argc >= 3, "usage: grpp_vr_bench ASSETS OUTPUT");
         const std::filesystem::path out = argv[2];
         std::filesystem::create_directories(out);
@@ -1062,6 +1077,459 @@ int main(int argc, char **argv) {
                 std::printf("[vr-bench] pointer to craft across the world: worst %.2f px: %s\n",
                             worst, ok ? "ok" : "FAIL");
                 failures += !ok;
+            }
+
+            // The craft's trail, its converging sequences (warp-in, power-up
+            // collection), shatter fragments, the play pointer and the sound
+            // pulse. One long stage 8 session finds the moments; each is then
+            // replayed and followed. Lifts are read back from the draws and the
+            // placement, so they're the ones the renderer used.
+            {
+                roundActive = true;
+                bench.renderer.placement(base);
+                // This session chases the falling power-ups (sheep pickups), so
+                // the craft collects some and grows a trail. Deterministic, so
+                // replaying it to a tick gives the same game.
+                auto seek = [&](const Game &g, int tick) {
+                    auto in = input(tick);
+                    const auto &pl = g.player();
+                    int best = -1;
+                    for (size_t i = EntityPool::PickupFirst;
+                         i < EntityPool::PickupFirst + EntityPool::PickupCount; ++i) {
+                        const auto &e = g.entities().at(i);
+                        if ((e.behavior & 255) == 15 && (best < 0 || e.y > g.entities().at(size_t(best)).y))
+                            best = int(i);
+                    }
+                    if (best >= 0) {
+                        const auto &e = g.entities().at(size_t(best));
+                        // The craft sits at camera + x with the camera at x, so a
+                        // world point W is the pointer W / 2 (as the host maps it).
+                        in.x = std::clamp(e.x / 131072, 4, 236);
+                        in.y = std::clamp(e.y / 131072 + 6, 40, 316);
+                        (void)pl;
+                    }
+                    return in;
+                };
+                auto stepSeek = [&](Game &g, int tick) { g.step(seek(g, tick)); };
+                auto seekAt = [&](int ticks) {
+                    auto g = makeGame();
+                    for (int tick = 1; tick <= ticks; ++tick)
+                        stepSeek(*g, tick);
+                    g->renderNative(false, false);
+                    return g;
+                };
+                std::FILE *roundLog = std::fopen((out / "round-trails.txt").string().c_str(), "w");
+                auto both = [&](const char *format, auto... args) {
+                    std::printf(format, args...);
+                    if (roundLog)
+                        std::fprintf(roundLog, format, args...);
+                };
+                long pickupTicks = 0;
+                int trailTick = 0, bestPower = 0, warpStart = 0, collectStart = 0,
+                    shatterStart = 0, deathStart = 0;
+                {
+                    auto g = makeGame();
+                    int previous = 0;
+                    for (int tick = 1; tick <= 14000; ++tick) {
+                        stepSeek(*g, tick);
+                        for (size_t i = EntityPool::PickupFirst;
+                             i < EntityPool::PickupFirst + EntityPool::PickupCount; ++i)
+                            pickupTicks += (g->entities().at(i).behavior & 255) == 15;
+                        const auto &pl = g->player();
+                        const int now = pl.transitionTicks;
+                        const bool collecting =
+                            (g->entities().at(EntityPool::Player).flags & 128u) != 0;
+                        if (tick > 300) {
+                            if (now == 0 && g->phase() == GamePhase::Playing &&
+                                pl.sheepPower > bestPower) {
+                                bestPower = pl.sheepPower;
+                                trailTick = tick + 60; // let the trail stretch out
+                            }
+                            if (now < 0 && previous >= 0 && !pl.reverseTransition) {
+                                if (collecting && !collectStart)
+                                    collectStart = tick;
+                                if (!collecting && !warpStart)
+                                    warpStart = tick;
+                            }
+                            if (now > 0 && previous <= 0 && !deathStart)
+                                deathStart = tick;
+                            if (!shatterStart)
+                                for (size_t i = 0; i < EntityPool::Player; ++i) {
+                                    const auto &e = g->entities().at(i);
+                                    if (e.behavior && e.drawing == 1 && e.scale == 0) {
+                                        shatterStart = tick;
+                                        break;
+                                    }
+                                }
+                        }
+                        previous = now;
+                    }
+                }
+                both("[vr-bench] round: trail moment tick %d (sheep power %d), warp-in from %d, "
+                     "power-up from %d, shatter from %d, death from %d; power-ups on the "
+                     "field for %ld pickup-ticks\n",
+                     trailTick, bestPower, warpStart, collectStart, shatterStart, deathStart,
+                     pickupTicks);
+
+                // Lift statistics for one class of draw over a canvas, in metres.
+                struct Lifts {
+                    std::vector<float> v;
+                    void add(float m) { v.push_back(m); }
+                    float at(double q) {
+                        if (v.empty())
+                            return 0;
+                        std::sort(v.begin(), v.end());
+                        return v[size_t(q * double(v.size() - 1))];
+                    }
+                };
+                auto craftCentre = [](const Canvas &c, float &x, float &y) {
+                    double sx = 0, sy = 0, n = 0;
+                    for (const auto &d : c.draws())
+                        if (!d.referenceOnly && d.sheet >= 0 &&
+                            (d.vrLayer == VrLayer::Effect3 || d.spriteId >= 358)) {
+                            sx += d.x + d.width * .5;
+                            sy += d.y + d.height * .5;
+                            ++n;
+                        }
+                    x = float(sx / std::max(n, 1.)), y = float(sy / std::max(n, 1.));
+                    return n > 0;
+                };
+                // Pictures around a point on the deck: eye pair from the seat, a
+                // close view across from the right at 53 degrees and one looking
+                // down at 45 from above the seat.
+                auto views = [&](const Canvas &c, const std::string &tag, float cx, float cy) {
+                    bench.frame(c, false, {seated, 0, 0}, 1.f, false, layout);
+                    bench.dump(tag + "-eye");
+                    const Vec3 at = vr::deckPoint(base, bench.renderer.frame(), cx, cy, 0, false);
+                    bench.frame(c, false, {{at.x + 1.1f, at.y, -1.05f}, 90, 0}, .55f, false, layout);
+                    bench.dump(tag + "-side", false);
+                    bench.frame(c, false, {{at.x + .9f, at.y + .1f, at.z + .9f}, 45, -5}, .4f,
+                                false, layout);
+                    bench.dump(tag + "-oblique", false);
+                };
+
+                // The trail: followers behind the craft, before (flat, trail
+                // reach 0) and after, over 30 ticks.
+                if (trailTick && bestPower >= 2) {
+                    auto g = seekAt(trailTick);
+                    float worstStep = 0, nearest = 1.e9f;
+                    std::vector<float> previousLifts;
+                    for (int k = 0; k <= 30; ++k) {
+                        if (k) {
+                            stepSeek(*g, trailTick + k);
+                            g->renderNative(false, false);
+                        }
+                        const Canvas c = g->worldCanvas();
+                        float cx = 0, cy = 0;
+                        craftCentre(c, cx, cy);
+                        std::vector<float> lifts; // per silhouette, by age
+                        for (const auto &d : c.draws())
+                            if (!d.referenceOnly && d.silhouette && d.sheet >= 0)
+#ifdef GRPP_VR_TRAIL_LAYER
+                                lifts.push_back(d.vrLayer == VrLayer::Trail
+                                                    ? base.effectReach(4) * d.vrLift
+                                                    : 0.f);
+#else
+                                lifts.push_back(0.f);
+#endif
+                        if (lifts.size() == previousLifts.size())
+                            for (size_t i = 0; i < lifts.size(); ++i)
+                                worstStep = std::max(worstStep,
+                                                     std::abs(lifts[i] - previousLifts[i]));
+                        previousLifts = lifts;
+                        bench.frame(c, false, {seated, 0, 0}, 1.f, false, layout);
+                        if (bench.renderer.stats().nearestEffect > 0)
+                            nearest = std::min(nearest, bench.renderer.stats().nearestEffect);
+                        if (k == 0 || k == 30) {
+                            std::string list;
+                            for (float l : lifts)
+                                list += " " + std::to_string(int(std::lround(l * 100)));
+                            both("[vr-bench] trail tick %d+%d: %zu followers, lift oldest to "
+                                 "newest (cm):%s\n",
+                                 trailTick, k, lifts.size(), list.c_str());
+                            const std::string tag = "trail-t" + std::to_string(k);
+                            views(c, tag, cx, cy);
+#ifdef GRPP_VR_TRAIL_LAYER
+                            if (k == 0) {
+                                auto flat = base;
+                                flat.trailForward = 0;
+                                bench.renderer.placement(flat);
+                                views(c, "trail-flat", cx, cy);
+                                bench.renderer.placement(base);
+                            }
+#endif
+                        }
+                    }
+                    both("[vr-bench] trail over 30 ticks: largest frame-to-frame change of a "
+                         "follower's lift %.4f m, nearest lifted content %.3f m from the design "
+                         "eye (near fade %.2f)\n",
+                         worstStep, nearest > 1.e8f ? 0.f : nearest, base.nearFade);
+                    failures += nearest < 1.e8f && nearest < base.nearFade + .1f - 1.e-4f;
+                } else
+                    both("[vr-bench] trail: no follower in this session\n");
+
+                // Converging sequences and the shatter, followed every 3 ticks.
+                struct Follow {
+                    const char *name;
+                    int start;
+                    VrLayer layer;
+                };
+                const Follow follows[]{{"warp-in", warpStart, VrLayer::Effect3},
+                                       {"power-up", collectStart, VrLayer::Effect3},
+                                       {"shatter", shatterStart, VrLayer::Effect2}};
+                for (const auto &q : follows) {
+                    if (!q.start) {
+                        both("[vr-bench] %s: not reached in this session\n", q.name);
+                        continue;
+                    }
+                    const int effectClass = int(q.layer) - int(VrLayer::Effect1) + 1;
+                    auto g = seekAt(q.start - 1);
+                    Lifts all;
+                    std::string coreTrace, medianTrace;
+                    double corrSum = 0;
+                    int corrFrames = 0, shots = 0;
+                    float nearest = 1.e9f;
+                    const int length = q.name[0] == 'w' ? 300 : q.name[0] == 'p' ? 120 : 192;
+                    for (int k = 0; k <= length; k += 3) {
+                        for (int j = 0; j < 3 && k; ++j)
+                            stepSeek(*g, q.start - 1 + k - 2 + j);
+                        g->renderNative(false, false);
+                        const Canvas c = g->worldCanvas();
+                        Lifts frame;
+                        float coreLift = -1;
+                        float cx = 0, cy = 0;
+                        craftCentre(c, cx, cy);
+                        double a = 0, b = 0, aa = 0, bb = 0, ab = 0;
+                        int m = 0;
+                        for (const auto &d : c.draws()) {
+                            if (d.referenceOnly || d.vrLayer != q.layer || d.sheet < 0)
+                                continue;
+                            const float l = base.effectReach(effectClass) * d.vrLift;
+                            if (d.spriteId == 111) {
+                                coreLift = l;
+                                continue;
+                            }
+                            frame.add(l);
+                            all.add(l);
+                            const double r = std::hypot(d.x - cx, d.y - cy);
+                            a += r, b += l, aa += r * r, bb += double(l) * l, ab += r * l;
+                            ++m;
+                        }
+                        if (m >= 20) {
+                            const double va = aa / m - (a / m) * (a / m),
+                                         vb = bb / m - (b / m) * (b / m);
+                            if (va > 1.e-9 && vb > 1.e-9) {
+                                corrSum += (ab / m - (a / m) * (b / m)) / std::sqrt(va * vb);
+                                ++corrFrames;
+                            }
+                        }
+                        if (k % 12 == 0) {
+                            coreTrace += " " + (coreLift < 0 ? std::string("-")
+                                                             : std::to_string(int(
+                                                                   std::lround(coreLift * 100))));
+                            medianTrace +=
+                                " " + (frame.v.empty() ? std::string("-")
+                                                       : std::to_string(int(std::lround(
+                                                             frame.at(.5) * 100))));
+                        }
+                        if (!frame.v.empty()) {
+                            bench.frame(c, false, {seated, 0, 0}, 1.f, false, layout);
+                            if (bench.renderer.stats().nearestEffect > 0)
+                                nearest = std::min(nearest, bench.renderer.stats().nearestEffect);
+                        }
+                        const int every = length / 4 / 3 * 3;
+                        if (!frame.v.empty() && k % every == 0 && shots < 5) {
+                            views(c, std::string("round-") + q.name + "-k" + std::to_string(k), cx,
+                                  cy);
+                            ++shots;
+                        }
+                    }
+                    const size_t n = all.v.size();
+                    both("[vr-bench] %s from tick %d: %zu pieces over the sequence, lift median "
+                         "%.3f, 90%% %.3f, max %.3f m; lift against sideways distance %.2f (mean "
+                         "per-frame correlation over %d frames); nearest %.3f m from the design "
+                         "eye\n",
+                         q.name, q.start, n, all.at(.5), all.at(.9), all.at(1),
+                         corrFrames ? corrSum / corrFrames : 0., corrFrames,
+                         nearest > 1.e8f ? 0.f : nearest);
+                    both("[vr-bench] %s every 12 ticks, piece median (cm):%s; core (cm):%s\n",
+                         q.name, medianTrace.c_str(), coreTrace.c_str());
+                    failures += nearest < 1.e8f && nearest < base.nearFade + .1f - 1.e-4f;
+                }
+
+#ifdef GRPP_VR_TRAIL_LAYER
+                // The play pointer: from the right hand to the craft at the busy
+                // moment, its colour over 6 s and its fade near the craft, and the
+                // same beam behind a lifted block (depth test).
+                {
+                    const Vec3 hand{.22f, 1.0f, -.25f};
+                    vr::PointerState ps;
+                    ps.visible = true;
+                    ps.toCraft = true;
+                    ps.pulse = 1;
+                    float cx = 0, cy = 0;
+                    craftCentre(world, cx, cy);
+                    bench.frame(world, false, {seated, 0, 0}, 1.f, false, layout);
+                    const Vec3 craft = vr::deckPoint(base, bench.renderer.frame(),
+                                                     bench.renderer.stats().craftX,
+                                                     bench.renderer.stats().craftY, 0, false);
+                    Vec3 d{craft.x - hand.x, craft.y - hand.y, craft.z - hand.z};
+                    const float len = std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
+                    ps.aim = {{hand.x, hand.y, hand.z}, {d.x / len, d.y / len, d.z / len}};
+                    bench.renderer.pointer(ps);
+                    for (double t : {0., 1., 2., 3., 4., 5.}) {
+                        bench.renderer.source(world, false, 0, layout);
+                        bench.renderer.prepareFrame(t);
+                        for (int eye = 0; eye < 2; ++eye)
+                            bench.renderer.renderEye(
+                                eye, eyeView({seated, 0, 0}, (eye ? .5f : -.5f) * Ipd, 1.f, EyeSize,
+                                             eye ? bench.right.framebuffer
+                                                 : bench.left.framebuffer));
+                        const auto &s = bench.renderer.stats();
+                        both("[vr-bench] play pointer t=%.0f s: shown %d to craft %d at deck "
+                             "(%.0f, %.0f), colour %.2f %.2f %.2f, light %.2f\n",
+                             t, int(s.pointerShown), int(s.pointerToCraft), s.craftX, s.craftY,
+                             s.pointerColour[0], s.pointerColour[1], s.pointerColour[2],
+                             s.pointerLight);
+                        if (t == 0 || t == 2 || t == 4)
+                            bench.dump("play-pointer-t" + std::to_string(int(t)));
+                    }
+                    // Brightness along the beam near the craft, left eye: sample the
+                    // beam's projected centre line at fractions of its length.
+                    {
+                        bench.renderer.source(world, false, 0, layout);
+                        bench.renderer.prepareFrame(0);
+                        const auto lv = eyeView({seated, 0, 0}, -Ipd / 2, 1, EyeSize,
+                                                bench.left.framebuffer);
+                        bench.renderer.renderEye(0, lv);
+                        const auto rgb = bench.left.read();
+                        auto pointerOff = ps;
+                        pointerOff.visible = false;
+                        bench.renderer.pointer(pointerOff);
+                        bench.renderer.source(world, false, 0, layout);
+                        bench.renderer.prepareFrame(0);
+                        bench.renderer.renderEye(0, lv);
+                        const auto plain = bench.left.read();
+                        bench.renderer.pointer(ps);
+                        std::string along;
+                        for (float f : {.3f, .5f, .7f, .8f, .9f, .95f, .99f}) {
+                            const Vec3 p{hand.x + d.x * f, hand.y + d.y * f, hand.z + d.z * f};
+                            const auto q = project(lv, p);
+                            double best = 0;
+                            for (int dy = -3; dy <= 3; ++dy)
+                                for (int dx = -3; dx <= 3; ++dx) {
+                                    const size_t i =
+                                        (size_t(int(q[1]) + dy) * EyeSize + size_t(int(q[0]) + dx)) *
+                                        3;
+                                    double v = 0;
+                                    for (int ch = 0; ch < 3; ++ch)
+                                        v += std::max(0, int(rgb[i + ch]) - int(plain[i + ch]));
+                                    best = std::max(best, v);
+                                }
+                            char item[48];
+                            std::snprintf(item, sizeof item, " %.0f%%:%.0f", f * 100, best);
+                            along += item;
+                        }
+                        both("[vr-bench] play pointer light added along the beam (fraction of "
+                             "the way to the craft: summed RGB, brightest pixel near the line):"
+                             "%s\n",
+                             along.c_str());
+                    }
+                    // Depth test: a dark block lifted 45 cm, sitting on the beam where
+                    // it passes 45 cm off the deck, so the beam's stretch between it
+                    // and the craft runs behind it.
+                    {
+                        Canvas c = world;
+                        const auto first = c.draws().size();
+                        const float s = 1.f - .45f / std::max(1.e-3f, std::abs(d.z));
+                        const Vec3 p{hand.x + d.x * s, hand.y + d.y * s, hand.z + d.z * s};
+                        const auto &f = bench.renderer.frame();
+                        const Vec3 local{p.x - f.centre.x, p.y - f.centre.y, p.z - f.centre.z};
+                        const float bx = (local.x / f.width + .5f) * f.logicalWidth,
+                                    by = (.5f - local.y / f.height) * f.logicalHeight;
+                        c.alphaFill({int(bx) - 15, int(by) - 15, 30, 30}, 0x0008, 1.f);
+                        c.vrLayerSince(first, VrLayer::Effect3);
+                        c.vrLiftSince(first, .45f / base.effectReach(3));
+                        bench.frame(c, false, {seated, 0, 0}, 1.f, false, layout);
+                        bench.dump("play-pointer-behind-effect");
+                        both("[vr-bench] play pointer behind a 45 cm lifted block at deck (%.0f, "
+                             "%.0f): see play-pointer-behind-effect\n",
+                             bx, by);
+                    }
+                    bench.renderer.pointer({});
+                }
+
+                // The sound pulse: the game's own sounds through the real mixer
+                // (offline, no device) from 300 ticks before the death to its end,
+                // then 1.5 s of silence; the pointer light it gives at 120 Hz.
+                if (deathStart) {
+                    Audio audio(argv[1], false, false);
+                    auto g = makeGame();
+                    std::FILE *trace = std::fopen((out / "audio-trace.txt").string().c_str(), "w");
+                    if (trace)
+                        std::fprintf(trace, "# seconds rms drive pulse light event\n");
+                    vr::SoundPulse pulse;
+                    std::vector<float> block(480); // 5 ms of stereo at 48 kHz
+                    // To the end of the death's 600 ticks, then 3 s with no new sounds.
+                    const int from = deathStart - 300, to = deathStart + 600;
+                    double audioSeconds = 0, nextFrame = 0;
+                    float lastLight = -1, worstStep = 0, top = 0;
+                    int frames = 0;
+                    double lightShots = 0, lightBoom = 0, lightQuiet = 0;
+                    int nShots = 0, nBoom = 0, nQuiet = 0;
+                    for (int tick = 1; tick <= to + 600; ++tick) {
+                        std::string event;
+                        if (tick <= to) {
+                            stepSeek(*g, tick);
+                            if (tick >= from)
+                                for (int sound : g->sounds()) {
+                                    audio.play(size_t(sound));
+                                    event += (event.empty() ? "" : ",") + std::to_string(sound);
+                                }
+                        }
+                        if (tick < from)
+                            continue;
+                        audio.render(block.data(), int(block.size()));
+                        audioSeconds += .005;
+                        while (nextFrame <= audioSeconds) {
+                            const float p = pulse.step(audio.level(), 1.f / 120);
+                            const float light = .55f + .45f * base.pointerPulse * p;
+                            if (lastLight >= 0)
+                                worstStep = std::max(worstStep, std::abs(light - lastLight));
+                            lastLight = light;
+                            top = std::max(top, light);
+                            const int at = tick - from;
+                            if (tick < deathStart)
+                                lightShots += light, ++nShots;
+                            else if (tick < deathStart + 120)
+                                lightBoom += light, ++nBoom;
+                            else if (tick > to + 300)
+                                lightQuiet += light, ++nQuiet;
+                            if (trace)
+                                std::fprintf(trace, "%.4f %.4f %.3f %.3f %.3f %s\n", nextFrame,
+                                             audio.level(), vr::SoundPulse::drive(audio.level()),
+                                             p, light, event.c_str());
+                            (void)at;
+                            event.clear();
+                            nextFrame += 1. / 120;
+                            ++frames;
+                        }
+                    }
+                    if (trace)
+                        std::fclose(trace);
+                    both("[vr-bench] sound pulse over %d frames at 120 Hz (pulse %.2f): light "
+                         "mean %.3f while firing, %.3f in the 0.6 s after the death, %.3f in "
+                         "the last 1.5 s of silence; top %.3f, largest change in one frame %.4f\n",
+                         frames, base.pointerPulse, nShots ? lightShots / nShots : 0.,
+                         nBoom ? lightBoom / nBoom : 0., nQuiet ? lightQuiet / nQuiet : 0., top,
+                         worstStep);
+                }
+#endif
+                if (roundLog)
+                    std::fclose(roundLog);
+                roundActive = false;
+                if (roundOnly)
+                    return failures ? 1 : 0;
             }
 
             // CPU per XR frame for the whole world: the game's world canvas (the

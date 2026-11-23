@@ -3,6 +3,7 @@
 // diorama renderer. The host owns the frame: it steps the game by its own
 // cadence, calls prepareFrame once per XR frame, then renderEye once per eye.
 // Only used when GRPP_VR is on.
+#include <cmath>
 #include <cstdint>
 
 namespace grpp::vr {
@@ -22,11 +23,40 @@ struct Ray {
     float direction[3]; // unit length, stage space
 };
 
-// The menu pointer: the right hand's aim pose at the frame's predicted display
-// time (the pose playfieldPoint is asked about), and whether to draw it.
+// The pointer: the right hand's aim pose at the frame's predicted display
+// time (the pose playfieldPoint is asked about), and whether to draw it. In
+// live play (toCraft) it runs to the craft instead of to a dot, its colour
+// cycling and its light pulsing with the game's sound (pulse 0..1, smoothed by
+// SoundPulse).
 struct PointerState {
     bool visible = false;
+    bool toCraft = false;
+    float pulse = 0;
     Ray aim{};
+};
+
+// The game's sound level as a pulse for the play pointer: a short-window RMS
+// of the mixed output (Audio::level), in decibels from -26 dB (0) to -10 dB (1),
+// with a fast attack and a slow release so it follows shots and explosions
+// without flickering frame to frame. step() takes the seconds since the last
+// call; dt is capped so a stalled frame can't jump it.
+struct SoundPulse {
+    float value = 0;
+    static constexpr float Attack = .05f, Release = .35f, FloorDb = -26, CeilingDb = -10;
+    static float drive(float rms) {
+        if (!(rms > 1.e-6f))
+            return 0;
+        const float db = 20.f * std::log10(rms);
+        const float t = (db - FloorDb) / (CeilingDb - FloorDb);
+        return t < 0 ? 0 : t > 1 ? 1 : t;
+    }
+    float step(float rms, float dt) {
+        dt = dt < 0 ? 0 : dt > .1f ? .1f : dt;
+        const float target = drive(rms);
+        const float tau = target > value ? Attack : Release;
+        value += (target - value) * (1.f - std::exp(-dt / tau));
+        return value;
+    }
 };
 
 class EyeRenderer {
