@@ -150,7 +150,8 @@ std::vector<GridPlane> projectGrid(const DecorativeGrid &grid, double frameOffse
         !std::isfinite(grid.advancePerFrame) || !std::isfinite(grid.worldX) ||
         !std::isfinite(grid.worldY) || std::abs(grid.worldX) > 1.e12 ||
         std::abs(grid.worldY) > 1.e12 || !(grid.nearestDepth > 0 && grid.nearestDepth <= 512) ||
-        !(grid.forwardMargin >= 0 && grid.forwardMargin <= 8))
+        !(grid.forwardMargin >= 0 && grid.forwardMargin <= 8) ||
+        !(grid.forwardFrom >= 512 && grid.forwardFrom <= 4096))
         throw std::invalid_argument("Invalid decorative projection");
     for (int i = 0; i < 4; ++i)
         if (grid.pattern[size_t(i)] < 0 || grid.pattern[size_t(i)] > 31)
@@ -218,7 +219,8 @@ void drawPreciseBackground(Canvas &canvas, const DecorativeGrid &grid, double fr
     for (const auto &p : planes) {
         const auto first = canvas.draws().size();
         // Planes in front of the playfield (VR only) aren't held in by its edges.
-        const double margin = p.spacing > grid.projection / 512. ? grid.forwardMargin : 0;
+        const double margin =
+            p.spacing > grid.projection / grid.forwardFrom ? grid.forwardMargin : 0;
         pattern(canvas, p.color, p.x, p.y, p.spacing, p.rx, p.ry, p.shades, p.mode, p.energy,
                 -margin * grid.width, -margin * grid.height, (1 + margin) * grid.width,
                 (1 + margin) * grid.height, compact);

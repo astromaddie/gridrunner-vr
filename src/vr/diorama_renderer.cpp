@@ -322,10 +322,10 @@ void DioramaPlacement::repair() {
     fix(deckDepthScale, .02f, 2.f, .3f);
     fix(deckPitch, 0.f, 80.f, 0.f);
     fix(tunnelForward, 0.f, 1.f, 1.f);
-    fix(effectForward, 0.f, 1.f, .7f);
+    fix(effectForward, 0.f, 1.f, .9f);
     fix(effectMedium, 0.f, 1.f, .55f);
     fix(effectSmall, 0.f, 1.f, .3f);
-    fix(nearFade, .3f, 1.5f, .5f);
+    fix(nearFade, .3f, 1.5f, .4f);
     fix(hudLift, 0.f, .2f, .14f);
     // Effects stay 10 cm behind the near fade.
     effectForward = std::min(effectForward, std::max(0.f, deckDistance - nearFade - .1f));
@@ -387,16 +387,17 @@ float forwardEnd(const DioramaPlacement &p) {
     return p.deckDistance - p.tunnelForward * std::max(0.f, p.deckDistance - p.nearFade);
 }
 } // namespace
-float forwardDistance(const DioramaPlacement &p, float ratio) {
-    // A plane crosses the deck at ratio 1 with the speed it had behind it
+float forwardDistance(const DioramaPlacement &p, float ratio, float crossing) {
+    // A layer crosses the deck at `crossing` with the speed it had behind it
     // (deck_distance * deck_depth_scale per unit of ratio), then speeds up along
     // a quadratic to reach the end of the forward run at ForwardEndRatio. So the
     // motion is continuous in position and speed across the playfield.
     const float d = p.deckDistance, span = d - forwardEnd(p);
     if (span <= 1.e-4f)
         return d;
-    const float u = (1.f - std::clamp(ratio, 0.f, 1.f)) / (1.f - ForwardEndRatio);
-    const float a = std::clamp(d * p.deckDepthScale * (1.f - ForwardEndRatio) / span, 0.f, 2.f);
+    const float run = std::max(crossing - ForwardEndRatio, 1.e-3f);
+    const float u = (crossing - std::clamp(ratio, 0.f, crossing)) / run;
+    const float a = std::clamp(d * p.deckDepthScale * run / span, 0.f, 2.f);
     const float h = u <= 1 ? a * u + (1 - a) * u * u : 1 + (2 - a) * (u - 1);
     return std::max(d - span * h, .05f);
 }
@@ -422,19 +423,21 @@ Vec3 deckPoint(const DioramaPlacement &p, const DeckFrame &f, float x, float y, 
     // design eye, to deck_distance * (1 + deck_depth_scale * (ratio - 1)) behind
     // the deck and to forwardDistance in front of it.
     const bool forward = p.tunnelForward > 0;
+    // The grid and stars cross the deck further out than glyphs do.
+    const float crossing = forward && background ? BackgroundCrossRatio : 1.f;
     float distance;
-    if (forward && depth < 1)
-        distance = forwardDistance(p, depth);
+    if (forward && depth < crossing)
+        distance = forwardDistance(p, depth, crossing);
     else {
-        const float ratio = std::max(depth, 1.f);
+        const float ratio = std::max(depth, crossing);
         float gap = background ? p.backgroundGap : 0.f;
         if (background && forward) {
             // Planes come through the deck now: the gap closes over the last half
             // plane with zero slope at both ends, so nothing jumps or kinks.
-            const float t = std::clamp((ratio - 1.f) / .5f, 0.f, 1.f);
+            const float t = std::clamp((ratio - crossing) / .5f, 0.f, 1.f);
             gap *= t * t * (3 - 2 * t);
         }
-        distance = p.deckDistance * (1.f + p.deckDepthScale * (ratio - 1.f)) + gap;
+        distance = p.deckDistance * (1.f + p.deckDepthScale * (ratio - crossing)) + gap;
     }
     return f.designEye + (onDeck - f.designEye) * (distance / p.deckDistance);
 }
@@ -747,6 +750,7 @@ void DioramaRenderer::build(const Canvas &src) {
         auto resampled = grid;
         if (forward) {
             resampled.nearestDepth = 512. * double(ForwardEndRatio);
+            resampled.forwardFrom = 512. * double(BackgroundCrossRatio);
             resampled.forwardMargin = 1;
         }
         gridScratch_.clear();
@@ -845,7 +849,8 @@ DioramaRenderer::Bucket DioramaRenderer::bucket(const Draw &d, bool star) const 
         const bool background = d.decorative || star;
         // In front of the playfield in the game's own perspective: tunnel planes
         // past game depth 512, stars inside period / 12, glyphs under scale 4096.
-        if (d.depth > 0 && d.depth < 1 && placement_.tunnelForward > 0)
+        if (d.depth > 0 && d.depth < (background ? BackgroundCrossRatio : 1.f) &&
+            placement_.tunnelForward > 0)
             return Bucket::Forward;
         if (background || d.depth > 1)
             return Bucket::Behind;
@@ -901,9 +906,24 @@ void DioramaRenderer::addBeam(const Draw &d, bool background, Bucket where) {
     const float liftA = liftOf(d, where, false), liftB = liftOf(d, where, true);
     if (where == Bucket::Forward) {
         // Gone before it reaches the face.
-        const float distance = forwardDistance(placement_, d.depth);
+        const float distance =
+            forwardDistance(placement_, d.depth, background ? BackgroundCrossRatio : 1.f);
         energy *= forwardFade(placement_, distance);
-        if (energy <= 0)
+        if (background) {
+            // Behind the deck a plane is clipped to the canvas's edges; in front
+            // it's drawn a canvas beyond them. What's past the edge fades in as
+            // the plane comes through (none of it at the crossing, where the clip
+            // was) and fades out toward the end of the margin, so nothing pops at
+            // either boundary as the lattice opens out.
+            const float mx = .5f * (d.x + d.endX), my = .5f * (d.y + d.endY);
+            const float out = std::max(std::max(-mx, mx - canvasWidth_) / canvasWidth_,
+                                       std::max(-my, my - canvasHeight_) / canvasHeight_);
+            if (out > 0) {
+                const float t = std::clamp((BackgroundCrossRatio - d.depth) / .5f, 0.f, 1.f);
+                energy *= std::clamp(1.f - out / std::max(t, 1.e-4f), 0.f, 1.f);
+            }
+        }
+        if (energy <= .002f)
             return;
         stats_.nearestForward = std::min(stats_.nearestForward, distance);
         ++stats_.forwardBeams;
