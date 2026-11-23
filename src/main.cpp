@@ -315,6 +315,11 @@ int run(const Options &opt) {
     };
     auto touchControl = [&]() { return s.settings.control == 4 ? 1 : s.settings.control; };
     auto directTouchAvailable = [&]() {
+#ifdef GRPP_VR
+        // The Frame reports a touch device, but nothing in the headset can be
+        // touched: no touch options and no on-screen Pause button in VR.
+        return false;
+#endif
 #ifdef GRPP_APP_CHECKS
         if (opt.backTest)
             return false;
