@@ -109,6 +109,8 @@ class DioramaRenderer final : public EyeRenderer {
     const Stats &stats() const { return stats_; }
     // FNV-1a over the built beams, sprite vertices and draw runs (bench exactness checks).
     uint64_t contentHash() const;
+    // Beam quads end where their light rounds away (on by default; GRPP_VR_TIGHT_BEAMS=0 off).
+    void tightBeams(bool on) { tightBeams_ = on; }
 
   private:
     struct BeamInstance {
@@ -171,6 +173,7 @@ class DioramaRenderer final : public EyeRenderer {
     int targetWidth_ = 0, targetHeight_ = 0;
     std::array<float, 16> clipPlanes_{};
     Stats stats_;
+    bool tightBeams_ = true;
 };
 
 } // namespace grpp::vr

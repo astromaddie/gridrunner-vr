@@ -129,7 +129,7 @@ precision highp float;
 layout(location=0) in vec3 endA;layout(location=1) in vec3 endB;layout(location=2) in vec4 tint;
 layout(location=3) in vec4 ramp;layout(location=4) in vec4 style;
 uniform mat4 viewProjection;uniform mat4 inverseViewProjection;uniform vec2 viewportSize;
-uniform float beamScale;uniform float intensity;uniform vec3 deckNormal;
+uniform float beamScale;uniform float intensity;uniform vec3 deckNormal;uniform vec4 tightLimits;
 out vec2 strokeLocal;out vec2 strokeBeam;out vec4 strokeTint;out vec4 worldH;
 flat out vec4 strokeRamp;flat out vec4 beamStyle;flat out float clipEnabled;
 void main(){
@@ -137,6 +137,26 @@ void main(){
  if(ca.w<0.05||cb.w<0.05){gl_Position=vec4(2,2,2,1);return;}
  vec2 pa=(ca.xy/ca.w*0.5+0.5)*viewportSize,pb=(cb.xy/cb.w*0.5+0.5)*viewportSize;
  float w=clamp(style.x*beamScale,0.35,16.0),radius=min(64.0,max(2.0,w*style.z*2.0));
+ // Tight footprint: past the radius where every term of the beam's light and
+ // its core exposure is under half a step of the RGB10/R8 targets, a fragment
+ // rounds away when blended, so the quad stops there instead of at the halo's
+ // full reach. Most grid beams are faint, so most of their reach adds nothing.
+ // tightLimits: light limit, exposure limit, point boost, enabled. Stepped
+ // ramps (positive count) keep the full reach.
+ if(tightLimits.w>0.5&&ramp.w<=0.0){
+  float peak,gain=1.0;
+  if(ramp.w<0.0){float n=-ramp.w;if(n>32.0){n-=32.0;gain=n;}
+   peak=min(1.0,max(ramp.r,max(ramp.g,ramp.b))*n/16711680.0);}
+  else peak=max(tint.r,max(tint.g,tint.b))*tightLimits.z;
+  // Three light terms, each held under a third of the limit.
+  float k=tint.a*intensity*peak*gain*3.0/tightLimits.x;
+  float aa2=w*w+0.46209812,h2=w*w*style.z*style.z;
+  float r2=aa2*log2(max(.5*gain/tightLimits.y,1.0));
+  r2=max(r2,aa2*log2(max(k*w*inversesqrt(aa2),1.0)));
+  r2=max(r2,h2*log2(max(k*.22*style.y,1.0)));
+  r2=max(r2,h2*5.29*log2(max(k*.018*style.y,1.0)));
+  radius=min(radius,sqrt(r2*.25));
+ }
  vec2 d=pb-pa;float len=length(d);vec2 u=len>1.e-6?d/len:vec2(1,0),n=vec2(-u.y,u.x);
  int k=gl_VertexID;int corner=(k==0||k==5)?0:k==1?1:(k==2||k==3)?2:3;
  float lu=(corner==1||corner==2)?len+radius:-radius,lv=corner>=2?radius:-radius;
@@ -401,6 +421,7 @@ DioramaRenderer::DioramaRenderer(const Assets &assets, DioramaPlacement placemen
                 IntersectionBoost, MaximumWhitening, RadianceEncodingScale);
     glUniform1i(glGetUniformLocation(beamProgram_, "roundCull"), 1);
     glUniform1f(glGetUniformLocation(beamProgram_, "intensity"), BeamIntensity);
+    tightBeams_ = environment("GRPP_VR_TIGHT_BEAMS", 1.f) > .5f;
     pointerProgram_ = link(pointerVertexSource, pointerFragmentSource);
     glUseProgram(pointerProgram_);
     glUniform1i(glGetUniformLocation(pointerProgram_, "sceneDepth"), 2);
@@ -1001,6 +1022,10 @@ void DioramaRenderer::renderEye(int, const EyeView &view) {
     glUniform2f(glGetUniformLocation(beamProgram_, "viewportSize"), float(view.width),
                 float(view.height));
     glUniform1f(glGetUniformLocation(beamProgram_, "beamScale"), beamScale);
+    // Under 0.45 of a step: light is encoded as 1 - exp(-light * scale) <= light * scale.
+    glUniform4f(glGetUniformLocation(beamProgram_, "tightLimits"),
+                .45f / 1023.f / RadianceEncodingScale, .45f / 255.f, PointBoost,
+                tightBeams_ ? 1.f : 0.f);
     glUniform3f(glGetUniformLocation(beamProgram_, "deckNormal"), frame_.normal.x,
                 frame_.normal.y, frame_.normal.z);
     glUniform4fv(glGetUniformLocation(beamProgram_, "clipPlanes"), 4, clipPlanes_.data());
