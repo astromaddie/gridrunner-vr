@@ -69,18 +69,23 @@ float craftLift(float progress, uint32_t key) {
 }
 // The converging sequences (the warp-in, a power-up collection) run the other
 // way: remaining is 1 at the start and 0 when the craft is whole on the deck.
-// Each piece starts out in the air at its own height (the same spread of
-// targets as the break-up), holds there, then comes down over 20 to 60% of
-// the sequence and lands with zero slope somewhere in its last 30%, so the
-// craft assembles out of the air in front of you a piece at a time instead
-// of sinking as one sheet.
-float assembleLift(float remaining, uint32_t key) {
+// They start deeper in front of you than the break-up spreads: a quarter of the
+// pieces at 0.4 to 0.6 of the reach, the rest 0.62 to 1 (median about 0.78).
+// Each piece holds there, then comes down over 30 to 60% of the sequence
+// (40 to 65% for the short collection, so no game tick drops it too far) on
+// a smootherstep, zero slope and zero acceleration at both ends, and lands
+// somewhere in the last 4 to 20%. Every piece holds for at least the first 15%,
+// and the craft assembles out of the air in front of you a piece at a time.
+float assembleTarget(float a) {
+    return a < .25f ? .4f + .8f * a : .62f + .38f * std::pow((a - .25f) / .75f, .8f);
+}
+float assembleLift(float remaining, uint32_t key, bool brief) {
     const uint32_t h = liftHash(key ^ 0x5bd1e995u), k = liftHash(h ^ 0x9e3779b9u);
     const float a = float(h & 1023u) / 1023.f, b = float((h >> 10) & 1023u) / 1023.f,
                 c = float(k & 1023u) / 1023.f;
-    const float land = .3f * b, fall = .2f + .4f * c;
-    const float t = std::max(0.f, remaining - land) / fall;
-    return pieceTarget(a) * (1.f - std::exp(-t * t));
+    const float land = .04f + .16f * b, fall = brief ? .4f + .25f * c : .3f + .3f * c;
+    const float u = std::clamp((remaining - land) / fall, 0.f, 1.f);
+    return assembleTarget(a) * u * u * u * (u * (u * 6.f - 15.f) + 10.f);
 }
 // The trail of followers behind the craft sinks back behind the deck with age
 // (in game updates, 4 a follower): 0 on the craft, a third of the trail's
@@ -384,7 +389,8 @@ void SourceVisuals::transformed(Entity &e, bool world, bool fixed) {
                     const uint32_t key = liftKey_ * 7919u + uint32_t(x * 131 + y);
                     canvas_.vrLiftSince(canvas_.draws().size() - 1,
                                         liftProgress_ < 0 ? burstLift(spread, liftReach_, key)
-                                        : liftAssemble_   ? assembleLift(liftProgress_, key)
+                                        : liftAssemble_
+                                            ? assembleLift(liftProgress_, key, liftBrief_)
                                                           : craftLift(liftProgress_, key));
                 }
                 const int px = world ? sub32(e.x, player_.worldX) : e.x,
@@ -627,6 +633,7 @@ void SourceVisuals::entity(Entity &e) {
                        collecting = !leaving && (e.flags & 128u);
             if (!leaving) {
                 liftAssemble_ = true;
+                liftBrief_ = collecting;
                 liftProgress_ = std::min(
                     float(-player_.transitionTicks) / (collecting ? 20.f : 50.f), 1.f);
             }
@@ -689,6 +696,7 @@ void SourceVisuals::entity(Entity &e) {
         liftReach_ = 0;
         liftProgress_ = -1;
         liftAssemble_ = false;
+        liftBrief_ = false;
         break;
     case 10: {
         int animation = frame_ & 7;

@@ -79,6 +79,7 @@ class SourceVisuals {
     // Converging sequences (the warp-in, a power-up collection): liftProgress_
     // runs from 1 at the start to 0 as the pieces land on the playfield.
     bool liftAssemble_ = false;
+    bool liftBrief_ = false; // the assembly is a power-up collection (20 ticks)
     Canvas &canvas_;
     const Assets &assets_;
     PlayerState &player_;
