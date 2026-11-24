@@ -111,6 +111,11 @@ void main(){
  beamCoverage=vec4(0);
  if(mode==4){float b=clamp((127.0-203.0/256.0*(159.5-abs(uv.y-159.5)))/255.0,0.0,1.0);outputColor=vec4(encodeLight(vec3(0,0,b)),1);beamCoverage.a=1.0;return;}
  if(mode==3){float a=0.0;for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++)a+=maskAt(uv+vec2(float(x),float(y))*sampleStep);outputColor=vec4(encodeLight(foreground.rgb*a*(0.30/9.0)),0.0);return;}
+ // The craft's shadow on the deck: a filled ellipse over the sprite's middle
+ // (its width, 0.9 of its height) with an edge sampleStep wide,
+ // darkening what's under it by up to opacity. Drawn before the playfield's
+ // own sprites and beams, so pickups and shots stay on top of it.
+ if(mode==5){vec2 c=(uvBounds.xy+uvBounds.zw)*0.5,h=(uvBounds.zw-uvBounds.xy)*vec2(0.5,0.45);float soft=clamp(sampleStep.x/h.x,0.05,1.0);float r=length((uv-c)/h);float a=opacity*(1.0-smoothstep(1.0-soft,1.0+soft,r));if(a<0.004)discard;outputColor=vec4(0,0,0,a);beamCoverage=vec4(0,0,0,a);return;}
  if(mode==2){if(info.w>0.5&&foreground.a<0.02)discard;outputColor=vec4(encodePremultiplied(foreground.rgb,foreground.a),foreground.a);beamCoverage.a=foreground.a;return;}
  vec4 c=texture(image,clamp(uv,uvBounds.xy,uvBounds.zw));
  if(mode==0){outputColor=vec4(encodeLight(c.rgb),1.0);beamCoverage.a=1.0;return;}
@@ -320,6 +325,7 @@ void DioramaPlacement::applyEnvironment() {
     // depth when deck_trail_depth isn't set: same amount, now into the tunnel.
     trailDepth = environment("GRPP_VR_DECK_TRAIL_FORWARD", trailDepth);
     trailDepth = environment("GRPP_VR_DECK_TRAIL_DEPTH", trailDepth);
+    craftHover = environment("GRPP_VR_DECK_CRAFT_HOVER", craftHover);
     pointerInPlay = environment("GRPP_VR_POINTER_IN_PLAY", pointerInPlay);
     pointerPulse = environment("GRPP_VR_POINTER_PULSE", pointerPulse);
     repair();
@@ -340,6 +346,7 @@ void DioramaPlacement::repair() {
     fix(nearFade, .3f, 1.5f, .4f);
     fix(hudLift, 0.f, .2f, .14f);
     fix(trailDepth, 0.f, 1.f, .25f);
+    fix(craftHover, 0.f, .3f, .08f);
     fix(pointerInPlay, 0.f, 1.f, 1.f);
     pointerInPlay = pointerInPlay >= .5f ? 1.f : 0.f;
     fix(pointerPulse, 0.f, 1.f, .6f);
@@ -619,6 +626,7 @@ void DioramaRenderer::prepareFrame(double predictedDisplaySeconds) {
     if (!source_)
         return;
     const auto buildStart = std::chrono::steady_clock::now();
+    frameStep_ = lastSeconds_ < 0 ? -1 : predictedDisplaySeconds - lastSeconds_;
     build(*source_);
     source_ = nullptr;
     // The play pointer's look for this frame: a hue that goes once round the
@@ -843,6 +851,9 @@ void DioramaRenderer::build(const Canvas &src) {
     std::array<std::array<float, 4>, 6> rects{};
     std::array<int, 6> rectUsed{};
     bool craftFound = false;
+    shadowOf_ = nullptr;
+    shadowLift_ = 0;
+    stats_.shadowOpacity = stats_.shadowRadius = 0;
     auto visit = [&](const Draw &d, bool star) {
         if (d.referenceOnly || d.sheet == -4 || d.sheet == -2)
             return;
@@ -854,13 +865,34 @@ void DioramaRenderer::build(const Canvas &src) {
         if (d.vrCraft && d.sheet >= 0 && !craftFound) {
             craftFound = true;
             const float cx = deckX(d.x + d.width * .5f), cy = deckY(d.y + d.height * .5f);
-            // The core rises off the deck through a stage clear's exit and comes
-            // back down through a warp-in; the tether follows it.
-            const float lift =
-                lifted(where) ? reachOf(where) * std::clamp(d.vrLift, 0.f, 1.f) : 0.f;
-            craftAt_ = deckPoint(placement_, frame_, cx, cy, 0, false,
-                                 false, where == Bucket::Trail ? 0.f : lift);
-            stats_.craftLift = where == Bucket::Trail ? 0.f : lift;
+            // The core hovers off the deck through a stage clear's exit and comes
+            // down through a warp-in, both while you still steer it. The tether
+            // stays on the deck, under the craft where its shadow is, so the
+            // ship always reads as on the playfield.
+            const bool up = lifted(where) && where != Bucket::Trail;
+            const float raw = up ? (d.vrHover ? placement_.craftHover : reachOf(where)) *
+                                       std::clamp(d.vrLift, 0.f, 1.f)
+                                 : 0.f;
+            // The game moves the exit and the warp-in on in ticks a few display
+            // frames apart, so the height comes in stairs. Two first-order lags
+            // (40 ms each) at display time round them off; a craft that's just
+            // shown up starts where the game puts it.
+            const double dt = frameStep_;
+            if (!craftSeen_ || dt <= 0 || dt > .25)
+                craftHoverA_ = craftHoverB_ = raw;
+            else {
+                const float k = 1.f - float(std::exp(-dt / .04));
+                craftHoverA_ += (raw - craftHoverA_) * k;
+                craftHoverB_ += (craftHoverA_ - craftHoverB_) * k;
+            }
+            const float lift = up ? std::max(craftHoverB_, 0.f) : 0.f;
+            craftHoverShown_ = lift;
+            craftAt_ = deckPoint(placement_, frame_, cx, cy, 0, false);
+            stats_.craftLift = lift;
+            if (lift > 0) {
+                shadowOf_ = &d;
+                shadowLift_ = lift;
+            }
             stats_.craftX = cx;
             stats_.craftY = cy;
         }
@@ -920,9 +952,15 @@ void DioramaRenderer::build(const Canvas &src) {
     // it goes first and writes its depth; those layers are tested against it,
     // and the playfield covers it.
     for (const Bucket b : {Bucket::Trail, Bucket::Behind, Bucket::Play, Bucket::Effect1,
-                           Bucket::Effect2, Bucket::Effect3, Bucket::Hud, Bucket::Forward})
+                           Bucket::Effect2, Bucket::Effect3, Bucket::Hud, Bucket::Forward}) {
+        // The craft's shadow goes on the deck first, over what's behind it and
+        // under everything on the playfield.
+        if (b == Bucket::Play && shadowOf_ && craftShadow_)
+            addSprite(*shadowOf_, Bucket::Play, shadowLift_);
         for (const auto &[d, star] : lists_[size_t(b)])
             addDraw(*d, star, b);
+    }
+    shadowOf_ = nullptr;
     if (stats_.nearestBackground > 1.e8f)
         stats_.nearestBackground = 0;
     if (stats_.nearestForward > 1.e8f)
@@ -984,7 +1022,9 @@ float DioramaRenderer::reachOf(Bucket where) const {
 float DioramaRenderer::liftOf(const Draw &d, Bucket where, bool end) {
     if (!lifted(where))
         return 0;
-    const float lift = reachOf(where) * std::clamp(end ? d.vrLiftEnd : d.vrLift, 0.f, 1.f);
+    const float lift = d.vrCraft && where != Bucket::Trail
+                           ? craftHoverShown_
+                           : reachOf(where) * std::clamp(end ? d.vrLiftEnd : d.vrLift, 0.f, 1.f);
     if (where == Bucket::Trail) {
         // The trail sinks back into the tunnel with age.
         stats_.deepestTrail = std::max(stats_.deepestTrail, lift);
@@ -1124,11 +1164,12 @@ void DioramaRenderer::addQuad(const std::array<std::array<float, 2>, 4> &logical
     commands_.back().count += 6;
 }
 
-void DioramaRenderer::addSprite(const Draw &source, Bucket where) {
+void DioramaRenderer::addSprite(const Draw &source, Bucket where, float shadowLift) {
     Draw d = source;
     const float lw = canvasWidth_, lh = canvasHeight_;
     SpriteVertex style{};
-    const float lift = liftOf(d, where, false);
+    const bool shadow = shadowLift >= 0;
+    const float lift = shadow ? 0.f : liftOf(d, where, false);
     if (d.sheet == -1 && !d.smoothIntro) {
         const auto ink = colour(d.color, true, d.opacity);
         std::copy(ink.begin(), ink.end(), style.foreground);
@@ -1199,6 +1240,37 @@ void DioramaRenderer::addSprite(const Draw &source, Bucket where) {
         }
         return q;
     };
+    if (shadow) {
+        // The craft's shadow, straight under it on the deck (light along the
+        // deck's normal). The core is a thin outline, so a blurred copy of its
+        // mask hardly darkens anything; it's a filled soft ellipse the craft's
+        // size instead. Its edge softens with the height (4 mm, plus 12 cm a
+        // metre, at most the sprite's size) and it's darker near the deck:
+        // 0.85 at the most, coming in over the first 2 cm and down to 0.35 of
+        // that far up.
+        const Vec3 p0 = place(deckX(cx), deckY(cy), 0, false, false, 0),
+                   p1 = place(deckX(cx + 1), deckY(cy), 0, false, false, 0);
+        const Vec3 step = p1 - p0;
+        const float metresPerPx = std::max(std::sqrt(dot(step, step)), 1.e-5f);
+        const float h = shadowLift;
+        const float radius = std::min((.004f + .12f * h) / metresPerPx,
+                                      std::max(d.width, d.height));
+        const float in = std::clamp(h / .02f, 0.f, 1.f);
+        const float opacity = .85f * in * in * (3 - 2 * in) * (.35f + .65f * std::exp(-h / .35f));
+        if (opacity < .005f || d.width <= 0 || d.height <= 0)
+            return;
+        const float du = (u1 - u0) / d.width, dv = (v1 - v0) / d.height;
+        style.info[0] = 5;
+        style.info[1] = opacity;
+        style.step[0] = du * radius;
+        style.step[1] = dv * radius;
+        const float gu = du * radius, gv = dv * radius;
+        addQuad(corners(radius), {u0 - gu, v0 - gv, u1 + gu, v0 - gv, u1 + gu, v1 + gv, u0 - gu, v1 + gv},
+                style, Kind::Sprites, texture, Bucket::Play, 0);
+        stats_.shadowOpacity = opacity;
+        stats_.shadowRadius = radius * metresPerPx;
+        return;
+    }
     if (d.silhouette && !artworkTexture) {
         SpriteVertex glow = style;
         glow.info[0] = 3;
@@ -1448,8 +1520,9 @@ void DioramaRenderer::buildPointer() {
     if (pointer_.toCraft) {
         // In play: from the hand to the craft, fading out over its last 35 cm so
         // the craft itself is never covered, ending 3 cm short. No dot: the craft
-        // is where the beam lands. Through a stage clear it follows the core up
-        // off the deck. With no craft (after the exit, a death, before a
+        // is where the beam lands. It ends on the deck under the craft, also
+        // while the core hovers through a stage clear or comes down through a
+        // warp-in, where the craft's shadow is. With no craft (after the exit, a death, before a
         // warp-in) it doesn't go: over the same 0.2 s its end slides to where
         // the aim meets the deck and the dot grows there, as in menus.
         if (placement_.pointerInPlay < .5f)

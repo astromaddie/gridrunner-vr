@@ -631,15 +631,24 @@ void SourceVisuals::entity(Entity &e) {
                     float(-player_.transitionTicks) / (collecting ? 20.f : 50.f), 1.f);
             }
             {
-                // The core flies off the playfield with the pieces, all the way
-                // to the class's reach (and back onto it as the craft warps in).
-                // Collecting a power-up leaves it on the playfield: the craft is
-                // still in play there. The pointer runs to the core in all three,
-                // up off the deck and back down with it.
+                // The exit's core is still the craft in play (you steer it and
+                // collect power-ups), so it only hovers off the playfield, a share
+                // of deck_craft_hover: a smootherstep over the first 75 ticks,
+                // zero slope and zero acceleration at both ends, then held. The
+                // warp-in's core comes down from the class's reach over its last
+                // 30%. Collecting a power-up leaves it on the playfield. The
+                // pointer ends on the deck under the core and the core leaves a
+                // shadow there whenever it's up.
                 const auto first = canvas_.draws().size();
                 sprite(111, pixel(e.x), pixel(e.y), packOriginalColor(color(10)));
-                const float t = leaving ? liftProgress_ / .15f : liftProgress_ / .3f;
-                canvas_.vrLiftSince(first, collecting ? 0.f : 1.f - std::exp(-t * t));
+                if (leaving) {
+                    const float u = std::min(liftProgress_ / .75f, 1.f);
+                    canvas_.vrLiftSince(first, u * u * u * (u * (u * 6.f - 15.f) + 10.f));
+                    canvas_.vrHoverSince(first);
+                } else {
+                    const float t = liftProgress_ / .3f;
+                    canvas_.vrLiftSince(first, collecting ? 0.f : 1.f - std::exp(-t * t));
+                }
                 canvas_.vrCraftSince(first);
             }
             const int x = e.x, y = e.y;
