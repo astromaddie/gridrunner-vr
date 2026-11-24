@@ -316,7 +316,10 @@ void DioramaPlacement::applyEnvironment() {
     effectMedium = environment("GRPP_VR_DECK_EFFECT_MEDIUM", effectMedium);
     effectSmall = environment("GRPP_VR_DECK_EFFECT_SMALL", effectSmall);
     nearFade = environment("GRPP_VR_DECK_NEAR_FADE", nearFade);
-    trailForward = environment("GRPP_VR_DECK_TRAIL_FORWARD", trailForward);
+    // deck_trail_forward (the trail rising toward you) reads as the trail's
+    // depth when deck_trail_depth isn't set: same amount, now into the tunnel.
+    trailDepth = environment("GRPP_VR_DECK_TRAIL_FORWARD", trailDepth);
+    trailDepth = environment("GRPP_VR_DECK_TRAIL_DEPTH", trailDepth);
     pointerInPlay = environment("GRPP_VR_POINTER_IN_PLAY", pointerInPlay);
     pointerPulse = environment("GRPP_VR_POINTER_PULSE", pointerPulse);
     repair();
@@ -336,13 +339,12 @@ void DioramaPlacement::repair() {
     fix(effectSmall, 0.f, 1.f, .3f);
     fix(nearFade, .3f, 1.5f, .4f);
     fix(hudLift, 0.f, .2f, .14f);
-    fix(trailForward, 0.f, 1.f, .25f);
+    fix(trailDepth, 0.f, 1.f, .25f);
     fix(pointerInPlay, 0.f, 1.f, 1.f);
     pointerInPlay = pointerInPlay >= .5f ? 1.f : 0.f;
     fix(pointerPulse, 0.f, 1.f, .6f);
-    // Effects and the trail stay 10 cm behind the near fade.
+    // Effects stay 10 cm behind the near fade. The trail goes back, so it doesn't need to.
     effectForward = std::min(effectForward, std::max(0.f, deckDistance - nearFade - .1f));
-    trailForward = std::min(trailForward, std::max(0.f, deckDistance - nearFade - .1f));
     fix(backgroundGap, 0.f, 1.f, .05f);
 }
 
@@ -355,7 +357,7 @@ float DioramaPlacement::effectReach(int effectClass) const {
     case 1:
         return effectForward * effectSmall;
     case 4:
-        return trailForward;
+        return trailDepth;
     default:
         return 0;
     }
@@ -431,7 +433,7 @@ Vec3 deckPoint(const DioramaPlacement &p, const DeckFrame &f, float x, float y, 
                         f.up * ((.5f - y / f.logicalHeight) * f.height);
     if (hud)
         return onDeck + f.normal * p.hudPlane();
-    if (lift > 0)
+    if (lift != 0) // negative sinks behind the deck (the trail)
         return onDeck + f.normal * lift;
     if (depth <= 0 && !background)
         return onDeck;
@@ -852,7 +854,13 @@ void DioramaRenderer::build(const Canvas &src) {
         if (d.vrCraft && d.sheet >= 0 && !craftFound) {
             craftFound = true;
             const float cx = deckX(d.x + d.width * .5f), cy = deckY(d.y + d.height * .5f);
-            craftAt_ = deckPoint(placement_, frame_, cx, cy, 0, false);
+            // The core rises off the deck through a stage clear's exit and comes
+            // back down through a warp-in; the tether follows it.
+            const float lift =
+                lifted(where) ? reachOf(where) * std::clamp(d.vrLift, 0.f, 1.f) : 0.f;
+            craftAt_ = deckPoint(placement_, frame_, cx, cy, 0, false,
+                                 false, where == Bucket::Trail ? 0.f : lift);
+            stats_.craftLift = where == Bucket::Trail ? 0.f : lift;
             stats_.craftX = cx;
             stats_.craftY = cy;
         }
@@ -908,9 +916,13 @@ void DioramaRenderer::build(const Canvas &src) {
             std::copy(r.begin(), r.end(), hudRects_.begin() + hudRectCount_ * 4);
             ++hudRectCount_;
         }
-    for (size_t b = 0; b < lists_.size(); ++b)
-        for (const auto &[d, star] : lists_[b])
-            addDraw(*d, star, Bucket(b));
+    // Far to near. The trail sinks behind the deck, among the layers there, so
+    // it goes first and writes its depth; those layers are tested against it,
+    // and the playfield covers it.
+    for (const Bucket b : {Bucket::Trail, Bucket::Behind, Bucket::Play, Bucket::Effect1,
+                           Bucket::Effect2, Bucket::Effect3, Bucket::Hud, Bucket::Forward})
+        for (const auto &[d, star] : lists_[size_t(b)])
+            addDraw(*d, star, b);
     if (stats_.nearestBackground > 1.e8f)
         stats_.nearestBackground = 0;
     if (stats_.nearestForward > 1.e8f)
@@ -935,7 +947,7 @@ DioramaRenderer::Bucket DioramaRenderer::bucket(const Draw &d, bool star) const 
     }
     switch (d.vrLayer) {
     case VrLayer::Trail:
-        return placement_.trailForward > 0 ? Bucket::Trail : Bucket::Play;
+        return placement_.trailDepth > 0 ? Bucket::Trail : Bucket::Play;
     case VrLayer::Effect1:
         return Bucket::Effect1;
     case VrLayer::Effect2:
@@ -963,15 +975,21 @@ void DioramaRenderer::addDraw(const Draw &d, bool star, Bucket where) {
     addBeam(beam, d.decorative || star, where);
 }
 
-// Effects in depth: each draw at its own share of its class's reach.
+float DioramaRenderer::reachOf(Bucket where) const {
+    return placement_.effectReach(where == Bucket::Trail ? 4
+                                                         : int(where) - int(Bucket::Effect1) + 1);
+}
+// Effects in depth: each draw at its own share of its class's reach. The trail's
+// comes back negative: behind the deck.
 float DioramaRenderer::liftOf(const Draw &d, Bucket where, bool end) {
     if (!lifted(where))
         return 0;
-    const float share = std::clamp(end ? d.vrLiftEnd : d.vrLift, 0.f, 1.f);
-    const float lift =
-        placement_.effectReach(where == Bucket::Trail ? 4
-                                                      : int(where) - int(Bucket::Effect1) + 1) *
-        share;
+    const float lift = reachOf(where) * std::clamp(end ? d.vrLiftEnd : d.vrLift, 0.f, 1.f);
+    if (where == Bucket::Trail) {
+        // The trail sinks back into the tunnel with age.
+        stats_.deepestTrail = std::max(stats_.deepestTrail, lift);
+        return -lift;
+    }
     stats_.nearestEffect = std::min(stats_.nearestEffect, placement_.deckDistance - lift);
     return lift;
 }
@@ -1052,7 +1070,11 @@ void DioramaRenderer::addBeam(const Draw &d, bool background, Bucket where) {
     // Behind and on the playfield: clipped to its box. The HUD: unclipped. In
     // front: free of the box, held out of the HUD. Effects: free of the box, held
     // out of the HUD where they're nearer than it.
-    b.style[3] = where == Bucket::Forward ? 2.f : effect ? 3.f : hud ? 0.f : 1.f;
+    // The trail is behind the deck, so it's clipped to the box like the layers there.
+    b.style[3] = where == Bucket::Forward          ? 2.f
+                 : effect && where != Bucket::Trail ? 3.f
+                 : hud                              ? 0.f
+                                                    : 1.f;
     if (layered && where == Bucket::Behind) {
         const Vec3 v = a - frame_.designEye;
         const float distance = std::sqrt(dot(v, v));
@@ -1063,8 +1085,11 @@ void DioramaRenderer::addBeam(const Draw &d, bool background, Bucket where) {
             ++stats_.depthBeams;
     }
     // Effect beams are depth-tested against the effect sprites, so a fragment
-    // nearer than a spark hides it and one behind it doesn't.
-    const int depth = effect ? 3 : 0;
+    // nearer than a spark hides it and one behind it doesn't. So are the layers
+    // behind the deck while the trail sinks among them: it's drawn first.
+    const int depth = effect || (where == Bucket::Behind && !lists_[size_t(Bucket::Trail)].empty())
+                          ? 3
+                          : 0;
     if (commands_.empty() || commands_.back().kind != Kind::Beams ||
         commands_.back().depth != depth)
         commands_.push_back({Kind::Beams, 0, beams_.size(), 0, depth});
@@ -1090,8 +1115,9 @@ void DioramaRenderer::addQuad(const std::array<std::array<float, 2>, 4> &logical
         v.position[0] = p.x, v.position[1] = p.y, v.position[2] = p.z;
         v.uv[0] = uv[size_t(k * 2)];
         v.uv[1] = uv[size_t(k * 2 + 1)];
-        // 1: clipped to the playfield box. 2: held out of the HUD where nearer.
-        v.info[2] = hud ? 0.f : effect ? 2.f : 1.f;
+        // 1: clipped to the playfield box (the trail, behind the deck, too).
+        // 2: held out of the HUD where nearer.
+        v.info[2] = hud ? 0.f : effect && where != Bucket::Trail ? 2.f : 1.f;
         v.info[3] = depth ? 1.f : 0.f;
         sprites_.push_back(v);
     }
@@ -1376,37 +1402,8 @@ void DioramaRenderer::buildPointer() {
     const Vec3 o{r.origin[0], r.origin[1], r.origin[2]}, d{r.direction[0], r.direction[1],
                                                           r.direction[2]};
     const auto &f = frame_;
-    if (pointer_.toCraft) {
-        // In play: from the hand to the craft on the deck, fading out over its
-        // last 35 cm so the craft itself is never covered, ending 3 cm short.
-        // No dot: the craft is where the beam lands.
-        if (placement_.pointerInPlay < .5f || craftPresence_ <= 0)
-            return;
-        const Vec3 to = craftAt_ - o;
-        const float length = std::sqrt(dot(to, to));
-        if (length < .1f)
-            return;
-        const Vec3 dir = to * (1.f / length);
-        const Vec3 a = o + dir * .03f, b = o + dir * (length - .03f);
-        craftFadeStart_ = std::max(0.f, 1.f - .35f / (length - .06f));
-        stats_.pointerShown = stats_.pointerToCraft = true;
-        stats_.craftPresence = craftPresence_;
-        stats_.pointerLight = pointerLight_ * craftPresence_;
-        std::copy(pointerColour_.begin(), pointerColour_.end(), stats_.pointerColour);
-        auto beam = [&](const Vec3 &p, const Vec3 &q, float side, float along) {
-            PointerVertex v{};
-            v.position[0] = p.x, v.position[1] = p.y, v.position[2] = p.z;
-            v.other[0] = q.x, v.other[1] = q.y, v.other[2] = q.z;
-            v.info[1] = side * 1.5f;
-            v.info[2] = side;
-            v.info[3] = along;
-            pointerVertices_.push_back(v);
-        };
-        beam(a, b, -1, 0), beam(a, b, 1, 0), beam(b, a, 1, 1);
-        beam(a, b, -1, 0), beam(b, a, 1, 1), beam(b, a, -1, 1);
-        return;
-    }
-    // Same plane playfieldPoint hits: the deck, or the HUD plane under a pause menu.
+    // Where the aim meets the deck (or the HUD plane under a pause menu), or
+    // 1.5 m out when it misses.
     const float lift = layout_.pointerOnHud ? placement_.hudPlane() : 0.f;
     const Vec3 centre = f.centre + f.normal * lift;
     float length = 1.5f;
@@ -1420,13 +1417,9 @@ void DioramaRenderer::buildPointer() {
         if (t > 0 && std::abs(u) <= .5f && std::abs(v) <= .5f) {
             onDeck = true;
             hit = o + d * t;
-            length = std::max(t - .02f, 0.f); // ends a couple of cm short
+            length = t;
         }
     }
-    stats_.pointerShown = true;
-    stats_.pointerOnDeck = onDeck;
-    // Beam: from the controller, expanded 1.5 px either side per eye.
-    const Vec3 a = o + d * .03f, b = o + d * std::max(length, .04f);
     auto beam = [&](const Vec3 &p, const Vec3 &q, float side, float along) {
         PointerVertex v{};
         v.position[0] = p.x, v.position[1] = p.y, v.position[2] = p.z;
@@ -1437,24 +1430,66 @@ void DioramaRenderer::buildPointer() {
         v.info[3] = along;
         pointerVertices_.push_back(v);
     };
+    // Dot: flat on the surface, 1 cm toward the viewer, 7 mm across at full size.
+    auto dot7 = [&](float size) {
+        const Vec3 c = hit + f.normal * .01f;
+        const float radius = .0035f * size;
+        const float corner[6][2]{{-1, -1}, {1, -1}, {1, 1}, {-1, -1}, {1, 1}, {-1, 1}};
+        for (const auto &k : corner) {
+            PointerVertex v{};
+            const Vec3 p = c + f.right * (k[0] * radius) + f.up * (k[1] * radius);
+            v.position[0] = p.x, v.position[1] = p.y, v.position[2] = p.z;
+            v.info[0] = 1;
+            v.info[2] = k[0];
+            v.info[3] = k[1];
+            pointerVertices_.push_back(v);
+        }
+    };
+    if (pointer_.toCraft) {
+        // In play: from the hand to the craft, fading out over its last 35 cm so
+        // the craft itself is never covered, ending 3 cm short. No dot: the craft
+        // is where the beam lands. Through a stage clear it follows the core up
+        // off the deck. With no craft (after the exit, a death, before a
+        // warp-in) it doesn't go: over the same 0.2 s its end slides to where
+        // the aim meets the deck and the dot grows there, as in menus.
+        if (placement_.pointerInPlay < .5f)
+            return;
+        const float p = std::clamp(craftPresence_, 0.f, 1.f);
+        const Vec3 aimEnd = o + d * length;
+        const Vec3 end = craftAt_ * p + aimEnd * (1 - p);
+        const Vec3 to = end - o;
+        const float span = std::sqrt(dot(to, to));
+        if (span < .1f)
+            return;
+        const Vec3 dir = to * (1.f / span);
+        const float shortBy = .03f * p + .02f * (1 - p);
+        const Vec3 a = o + dir * .03f, b = o + dir * (span - shortBy);
+        // Toward the craft: the last 35 cm. Toward the deck: the last 4 cm, into the dot.
+        const float run = std::max(span - .06f, .1f);
+        craftFadeStart_ = std::clamp(p * (1.f - .35f / run) + (1 - p) * (1.f - .04f / run), 0.f,
+                                     .99f);
+        stats_.pointerShown = stats_.pointerToCraft = true;
+        stats_.pointerOnDeck = onDeck && p < 1;
+        stats_.craftPresence = craftPresence_;
+        stats_.pointerLight = pointerLight_;
+        stats_.pointerEnd[0] = end.x, stats_.pointerEnd[1] = end.y, stats_.pointerEnd[2] = end.z;
+        std::copy(pointerColour_.begin(), pointerColour_.end(), stats_.pointerColour);
+        beam(a, b, -1, 0), beam(a, b, 1, 0), beam(b, a, 1, 1);
+        beam(a, b, -1, 0), beam(b, a, 1, 1), beam(b, a, -1, 1);
+        if (onDeck && p < 1)
+            dot7(1 - p);
+        return;
+    }
+    stats_.pointerShown = true;
+    stats_.pointerOnDeck = onDeck;
+    // Beam: from the controller, expanded 1.5 px either side per eye, ending a
+    // couple of cm short of the surface.
+    const Vec3 a = o + d * .03f, b = o + d * std::max(onDeck ? length - .02f : length, .04f);
     // The shader flips the far end's offset, whose direction points back.
     beam(a, b, -1, 0), beam(a, b, 1, 0), beam(b, a, 1, 1);
     beam(a, b, -1, 0), beam(b, a, 1, 1), beam(b, a, -1, 1);
-    if (!onDeck)
-        return;
-    // Dot: flat on the surface, 1 cm toward the viewer, 7 mm across.
-    const Vec3 c = hit + f.normal * .01f;
-    const float radius = .0035f;
-    const float corner[6][2]{{-1, -1}, {1, -1}, {1, 1}, {-1, -1}, {1, 1}, {-1, 1}};
-    for (const auto &k : corner) {
-        PointerVertex v{};
-        const Vec3 p = c + f.right * (k[0] * radius) + f.up * (k[1] * radius);
-        v.position[0] = p.x, v.position[1] = p.y, v.position[2] = p.z;
-        v.info[0] = 1;
-        v.info[2] = k[0];
-        v.info[3] = k[1];
-        pointerVertices_.push_back(v);
-    }
+    if (onDeck)
+        dot7(1);
 }
 
 void DioramaRenderer::drawPointer(const float *viewProjection, int width, int height, bool depth) {
@@ -1467,7 +1502,7 @@ void DioramaRenderer::drawPointer(const float *viewProjection, int width, int he
     glUniform1f(glGetUniformLocation(pointerProgram_, "useDepth"), depth ? 1.f : 0.f);
     if (pointer_.toCraft) {
         glUniform4f(glGetUniformLocation(pointerProgram_, "tint"), pointerColour_[0],
-                    pointerColour_[1], pointerColour_[2], pointerLight_ * craftPresence_);
+                    pointerColour_[1], pointerColour_[2], pointerLight_);
         glUniform2f(glGetUniformLocation(pointerProgram_, "craftFade"), craftFadeStart_, 1.f);
     } else {
         glUniform4f(glGetUniformLocation(pointerProgram_, "tint"), .55f, .95f, 1.f, 1.f);

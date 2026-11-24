@@ -161,15 +161,20 @@ state or a random stream for it; `vr_world_isolation` still passes.
 - Shattered enemies use the same per-piece profiles over the shatter's life (its scale runs
   0 to 65536 in 32 ticks) instead of their spread, which made a cone like the craft's V.
 - The craft's trail: the followers behind it (drawing 0, one silhouette every 4 ticks back
-  along its path, sheep power minus one of them, so up to 8) rise toward you with age,
-  `deck_trail_forward` * (1 - exp(-(age / 14)^1.5)), age in game updates (4 a follower):
-  a third of the reach at 8, 70% at 16, 97% at the oldest (32), bending up like a plume and
-  visible even with one or two followers. The followers still fire from their places on
-  the deck, so a lifted follower's shots start a little below it. A follower's age is fixed by its place
-  in the trail, so its height never moves frame to frame, and it doesn't jump when the
-  sheep power changes. The craft itself stays on the deck. They're their own layer
-  (`VrLayer::Trail`), depth-tested and written like effect sprites and held out of the HUD
-  like them. `deck_trail_forward` 0 puts them back on the deck.
+  along its path, sheep power minus one of them, so up to 8) sink back behind the deck
+  with age, `deck_trail_depth` * (1 - exp(-(age / 14)^1.5)), age in game updates (4 a
+  follower): a third of the depth at 8, 70% at 16, 97% at the oldest (32), so the trail
+  streams back into the tunnel and reads even with one or two followers. They go straight
+  back along the deck normal, so they shrink a little and drift toward the tunnel's centre
+  as they go. The followers still fire from their places on the deck. A follower's age is
+  fixed by its place in the trail, so its depth never moves frame to frame, and it doesn't
+  jump when the sheep power changes. The craft itself stays on the deck. They're their own
+  layer (`VrLayer::Trail`). Since they're behind the playfield now, they're clipped to its
+  box like the layers back there, and they're drawn first, writing depth: the grid and
+  stars behind the deck are depth-tested against them (so a grid plane in front of a
+  follower still lights over it and one behind it is hidden), and the playfield covers
+  them. `deck_trail_depth` 0 puts them back on the deck. Before 2026-11-24 the trail rose
+  toward you; the old key `deck_trail_forward` still reads as the depth.
 - The sheepiezapper's bolt arcs toward you: each beam endpoint at 4t(1 - t) * 0.5 by its
   place t along the line from the craft to the target, so both ends stay on the deck and
   the middle comes out 35 cm. The target spark sits at its end, on the deck.
@@ -220,11 +225,18 @@ it lands).
   degrees apart), lifted a quarter of the way to white like a phosphor line's core. It
   sweeps slowly and never flashes.
 - Fade: full strength from 8% of the way out of the hand until 35 cm before the craft, then
-  down to nothing, ending 3 cm short, so the craft is never covered. It fades in and out
-  over 0.2 s as the craft appears and goes (warp-in, death), held where it was last seen.
+  down to nothing, ending 3 cm short, so the craft is never covered.
+- It never just goes. Through a stage clear it follows the craft's core up off the deck to
+  0.9 m, and through a warp-in it follows the core back down (the core is marked as the
+  craft in drawing 9's negative branch). When there's no craft at all (after the exit, a
+  death's break-up, the gap before a warp-in) its end slides over 0.2 s to where the aim
+  meets the deck and the menu's dot grows there, in the same colour, with a 4 cm taper
+  into the dot; it slides back onto the craft the same way when one shows up. Collecting
+  a power-up and the stage's intro text don't change it: the craft is on the deck. In
+  pause it's the menu pointer on the HUD plane, as before.
 - Depth: the same in-eye rule as the menu pointer. It's depth-tested against the lifted
-  sprites (effects, the trail, the HUD) and shows at 1/4 where they cover it. It ends at
-  the craft on the deck, so it never crosses a surface.
+  sprites (effects, the HUD) and shows at 1/4 where they cover it. It ends at the craft,
+  so it never crosses the deck; the trail is behind it.
 - Sound: `Audio::render` keeps the RMS of each block it mixes (both channels, after the
   clip; the device asks for 5 to 21 ms at a time) in an atomic, and the host reads it once
   per XR frame into `SoundPulse`: -26 dB is 0 and -10 dB is 1, rising with a 50 ms time
@@ -252,7 +264,7 @@ overrides. `DioramaPlacement::applyEnvironment` reads them; `repair` clamps them
 | `deck_effect_medium` | `GRPP_VR_DECK_EFFECT_MEDIUM` | 0.55 | 0-1 | Shatters and reward bursts, as a share of `deck_effect_forward` |
 | `deck_effect_small` | `GRPP_VR_DECK_EFFECT_SMALL` | 0.3 | 0-1 | Impact rings and the companion burst, as a share of `deck_effect_forward` |
 | `deck_near_fade` | `GRPP_VR_DECK_NEAR_FADE` | 0.4 m | 0.3-1.5 | Nothing in front of the deck is left by this distance from the eye |
-| `deck_trail_forward` | `GRPP_VR_DECK_TRAIL_FORWARD` | 0.25 m | 0-1, and 10 cm behind the near fade | How far the oldest follower in the craft's trail rises toward you; 0 keeps the trail on the deck. Experimental |
+| `deck_trail_depth` | `GRPP_VR_DECK_TRAIL_DEPTH` | 0.25 m | 0-1 | How far the oldest follower in the craft's trail sinks behind the deck; 0 keeps the trail on the deck. The old `deck_trail_forward` (`GRPP_VR_DECK_TRAIL_FORWARD`) reads as this when it isn't set. Experimental |
 | `pointer_in_play` | `GRPP_VR_POINTER_IN_PLAY` | 1 | 0 or 1 | In live play the pointer runs from the hand to the craft; 0 hides it in play, as before |
 | `pointer_pulse` | `GRPP_VR_POINTER_PULSE` | 0.6 | 0-1 | How much the play pointer's light follows the game's sound: light 0.55 + 0.45 * this * level |
 
@@ -342,6 +354,7 @@ carry the disparity.
 | Craft cloud, core flies off | 2026-11-23 `vr-craft-burst` | Same bench before and after, `seq-*-top` (45 degrees down from above the seat) and `seq-*-side` (53 degrees from the right): the death's pieces made a sharp V before and a scattered cloud after. Per-frame correlation of a piece's lift with its sideways distance from the craft: death 0.74 to 0.05, exit 0.37 to 0.01, warp-in 0.50 to 0.01. Lift median/90%/max over the sequences: death 0.57/0.81/0.90 to 0.26/0.74/0.90 m, exit 0.67/0.84/0.90 to 0.43/0.79/0.90, warp-in 0.63/0.83/0.90 to 0.21/0.69/0.90. Core lift every 30 ticks of the exit: 25, 37, 41, 43, 44, 45 cm and held at 45 before; 9, 32, 57, 75, 84, 88, 90 and held at 90 after. Nearest effect 0.60 m from the eye. Beam counts and llvmpipe times unchanged (57,714 beams, 59.8/65.4 against 64.0/69.2 ms per eye in one run each) | |
 | Enhanced artwork, flat against VR | 2026-11-23 `vr-enhanced-parity` | `grpp_vr_compare`, flat 720x960 against the design eye, same moment. Light VR/flat: splash x0.98, title x0.97, about menu x0.96, level select x1.20 before the panel HUD fix and x0.95 after; orange menu text 244.8/100.7/4.2 in both. What's left on panels is the stars (far stars fade over the last quarter of their travel in VR) and the mipmapped artwork; the tunnel off changes nothing (x0.96 to x0.97). Line width across one beam: 3.13 px in both, 0.100 degrees. The grid, same lattice: light x1.02. Busy moment and death: VR x0.84 and x1.02, from the whole world (grid from the centred camera, HUD at the world's edges, announcements centred on the world, effects lifted). Play beams and content hash unchanged on the bench (57,714, 7baace1dbbad2100); llvmpipe 59.1/65.2 against 60.8/65.5 ms per eye, one run each. Frame, forced runs, `--play`, same booking, headset awake but facing off the deck: `gpu_eye` 1.26/1.55 before, 1.27/1.56 after | |
 | Trail, converging sequences, shatter profiles, play pointer | 2026-11-24 `vr-trails-pointer` | Bench round (`round-trails.txt`; the session chases power-ups so the craft collects some). Trail at sheep power 2: the follower 9 cm up (3.6 before the curve change, 0 flat), no change frame to frame over 30 ticks, nearest 1.41 m from the eye. Warp-in median/90%/max 0.21/0.69/0.90 m before, 0.22/0.70/0.90 after, piece median every 12 ticks 59 down to 0 in both (the old exit profile run backwards already landed the pieces; now each piece has its own landing time). Power-up collection 0.24/0.70/0.90 m, piece median 57, 54, 46, 38, 26, 15, 6, 1, 0 cm every 12 ticks, core 0 cm the whole way (it used to sit at 75 cm). Shatter median every 12 ticks 11, 21, 28, 30 ... 38 cm before, 3, 14, 24, 30 ... 32 after, max 0.47 to 0.48 m. Nearest effect 0.60 m (near fade 0.4). Play pointer: hue sweeps red, magenta, blue, cyan, green, yellow over 0 to 5 s; light added along the beam 334 at 30 to 70% of the way, 269 at 80%, 94 at 90%, 25 at 95%, 0 at 99%; faint across a 45 cm lifted block. Sound pulse over the game's own sounds through the real mixer (`audio-trace.txt`): light 0.69 while firing, 0.77 just after the death, 0.63 in the tail after, top 0.80, largest change in one frame 0.022. Busy moment content hash unchanged (d9ef9d76eeb0c410). Frame, forced runs in one booking, headset awake, `--play`, trail and play pointer off/on by key: `gpu_eye` 2.67-2.84/2.92-3.16 and 2.14-2.33/2.20-2.42 off, 2.23-2.37/2.34-2.45 and 0.71-0.76 on (the last facing away), so the spread is where the headset faced, not the change | |
+| Trail into depth, tether through a stage clear | 2026-11-24 `vr-trail-invert` | Bench round, before (6c5fb00) and after. Trail at sheep power 2: the follower 9 cm in front of the deck before, 9 cm behind it after (renderer's deepest 0.088 m), no change frame to frame over 30 ticks; `trail-t0-side` and `-oblique` show it behind the deck. Stage clear on stage 1, one prepared frame per game update at 60 Hz: the play pointer shown on 695 of 695 frames, its end on the core to 0.0 mm the whole exit while the core rose to 0.90 m, then with no craft (frame 604 on) its end went from 83 cm off the deck to on it within 20 frames, with the dot (`clear-pointer-k*`). Full bench passes; `vr_world_isolation` passes | |
 
 Run the bench: `grpp_vr_bench <assets> <output dir>` from a `-DGRPP_VR=ON -DBUILD_TESTING=ON`
 build (needs zlib for the PNG writer). It plays stage 8 to its busiest mid-wave moment,

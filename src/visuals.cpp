@@ -82,13 +82,13 @@ float assembleLift(float remaining, uint32_t key) {
     const float t = std::max(0.f, remaining - land) / fall;
     return pieceTarget(a) * (1.f - std::exp(-t * t));
 }
-// The trail of followers behind the craft rises toward the viewer with age
+// The trail of followers behind the craft sinks back behind the deck with age
 // (in game updates, 4 a follower): 0 on the craft, a third of the trail's
 // reach at 8, 70% at 16 and nearly all of it at the oldest the game draws (32,
-// sheep power 9), so even a short trail lifts visibly. Each follower's age is
+// sheep power 9), so even a short trail goes back visibly. Each follower's age is
 // fixed by its place in the trail, so its height never changes frame to frame,
-// and the curve is smooth in age, so the trail bends up like a plume instead
-// of stepping.
+// and the curve is smooth in age, so the trail bends back into the tunnel
+// instead of stepping.
 float trailLift(float ageTicks) {
     const float u = std::max(ageTicks, 0.f) / 14.f;
     return 1.f - std::exp(-u * std::sqrt(u));
@@ -504,7 +504,7 @@ void SourceVisuals::entity(Entity &e) {
                        packOriginalColor(cycleColor(original::cycles[7], phase)));
                 if (canvas_.draws().size() > first)
                     canvas_.markSilhouette();
-                // VR: the trail rises with the follower's age (4 ticks a place).
+                // VR: the trail sinks back with the follower's age (4 ticks a place).
                 canvas_.vrLayerSince(first, VrLayer::Trail);
                 canvas_.vrLiftSince(first, trailLift(float((player_.sheepPower - i) * 4)));
                 cursor += 4;
@@ -634,13 +634,13 @@ void SourceVisuals::entity(Entity &e) {
                 // The core flies off the playfield with the pieces, all the way
                 // to the class's reach (and back onto it as the craft warps in).
                 // Collecting a power-up leaves it on the playfield: the craft is
-                // still in play there, and the pointer runs to it.
+                // still in play there. The pointer runs to the core in all three,
+                // up off the deck and back down with it.
                 const auto first = canvas_.draws().size();
                 sprite(111, pixel(e.x), pixel(e.y), packOriginalColor(color(10)));
                 const float t = leaving ? liftProgress_ / .15f : liftProgress_ / .3f;
                 canvas_.vrLiftSince(first, collecting ? 0.f : 1.f - std::exp(-t * t));
-                if (collecting)
-                    canvas_.vrCraftSince(first);
+                canvas_.vrCraftSince(first);
             }
             const int x = e.x, y = e.y;
             for (int i = 1; i < 8; ++i) {
