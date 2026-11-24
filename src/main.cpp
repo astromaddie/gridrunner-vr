@@ -464,13 +464,13 @@ int run(const Options &opt) {
             [](const char *name) { return reinterpret_cast<void *>(SDL_GL_GetProcAddress(name)); });
         SDL_Log("[vr] eye renderer: diorama, deck %.2f m away at %.2f m, %.2f m wide, depth %.2f, "
                 "pitch %.1f deg, tunnel forward %.2f, effects forward %.2f m (x%.2f, x%.2f), "
-                "near fade %.2f m, trail depth %.2f m, craft hover %.2f m, craft glow %.2f, pointer in play %d (pulse %.2f)",
+                "near fade %.2f m, trail depth %.2f m, craft rise %.2f m, craft glow %.2f, pointer in play %d (pulse %.2f)",
                 double(vrPlacement.deckDistance), double(vrPlacement.deckHeight),
                 double(vrPlacement.deckWidth), double(vrPlacement.deckDepthScale),
                 double(vrPlacement.deckPitch), double(vrPlacement.tunnelForward),
                 double(vrPlacement.effectForward), double(vrPlacement.effectMedium),
                 double(vrPlacement.effectSmall), double(vrPlacement.nearFade),
-                double(vrPlacement.trailDepth), double(vrPlacement.craftHover),
+                double(vrPlacement.trailDepth), double(vrPlacement.craftRise),
                 double(vrPlacement.craftGlow),
                 int(vrPlacement.pointerInPlay),
                 double(vrPlacement.pointerPulse));

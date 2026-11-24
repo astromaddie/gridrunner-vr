@@ -57,9 +57,9 @@ struct Draw {
     float vrLift = 0, vrLiftEnd = 0;
     // VR diorama only: the craft itself, which the in-play pointer runs to.
     bool vrCraft = false;
-    // VR diorama only: the craft hovering over the deck while it's still in play
-    // (the exit's core). Its vrLift is a share of deck_craft_hover, not of its
-    // class's reach.
+    // VR diorama only: the craft rising off the deck while it's still in play
+    // (the exit's core). Its vrLift is a share of deck_craft_rise (no more than
+    // its class's reach).
     bool vrHover = false;
 };
 // Only the noninteractive procedural background is eligible for resampling.
