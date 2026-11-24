@@ -1358,6 +1358,69 @@ int main(int argc, char **argv) {
                     failures += nearest < 1.e8f && nearest < base.nearFade + .1f - 1.e-4f;
                 }
 
+                // The craft's glow on the deck through the warp-in's landing, a
+                // tick a display frame: its strength over the landing, the
+                // largest change in one frame, and views as it comes down.
+                if (warpStart) {
+                    auto g = seekAt(warpStart - 1);
+                    float lastGlow = -1, worstGlow = 0, topGlow = 0;
+                    std::string curve;
+                    int shot = 0;
+                    for (int k = 0; k <= 330; ++k) {
+                        if (k) {
+                            stepSeek(*g, warpStart - 1 + k);
+                            g->renderNative(false, false);
+                        }
+                        const Canvas c = g->worldCanvas();
+                        bench.renderer.source(c, false, 0, layout);
+                        bench.renderer.prepareFrame(k / 60.0);
+                        const auto &s = bench.renderer.stats();
+                        if (lastGlow >= 0)
+                            worstGlow = std::max(worstGlow, std::abs(s.glowStrength - lastGlow));
+                        lastGlow = s.glowStrength;
+                        topGlow = std::max(topGlow, s.glowStrength);
+                        if (k % 6 == 0) {
+                            char item[64];
+                            std::snprintf(item, sizeof item, " %d:%.1f/%.3f/%.1f", k,
+                                          s.craftX >= 0 ? s.craftLift * 100 : -1.f, s.glowStrength,
+                                          s.glowRadius * 1000);
+                            curve += item;
+                        }
+                        // Coming down through 10 cm and 3 cm.
+                        const bool take = s.craftX >= 0 && s.craftLift > 0 && k > 20 &&
+                                          ((shot == 0 && s.craftLift < .10f) ||
+                                           (shot == 1 && s.craftLift < .03f));
+                        if (take && !skipRender()) {
+                            const std::string name =
+                                std::string("warpin-glow-") + (shot ? "3cm" : "10cm");
+                            for (int eye = 0; eye < 2; ++eye)
+                                bench.renderer.renderEye(
+                                    eye, eyeView({seated, 0, 0}, (eye ? .5f : -.5f) * Ipd, 1.f,
+                                                 EyeSize,
+                                                 eye ? bench.right.framebuffer : bench.left.framebuffer));
+                            bench.dump(name);
+                            const Vec3 at = vr::deckPoint(base, bench.renderer.frame(), s.craftX,
+                                                          s.craftY, 0, false);
+                            for (int eye = 0; eye < 2; ++eye)
+                                bench.renderer.renderEye(
+                                    eye, eyeView({{at.x + .45f, at.y + .25f, at.z + .45f}, 45, -25},
+                                                 (eye ? .5f : -.5f) * Ipd, .3f, EyeSize,
+                                                 eye ? bench.right.framebuffer : bench.left.framebuffer));
+                            bench.dump(name + "-oblique", false);
+                            both("[vr-bench] warp-in glow: %s at frame %d, lift %.2f cm, glow %.3f, "
+                                 "radius %.1f mm, colour %.2f %.2f %.2f\n",
+                                 name.c_str(), k, s.craftLift * 100, s.glowStrength,
+                                 s.glowRadius * 1000, s.glowColour[0], s.glowColour[1],
+                                 s.glowColour[2]);
+                        }
+                        shot += take;
+                    }
+                    both("[vr-bench] warp-in glow from tick %d: up to %.3f, largest change in one "
+                         "frame %.4f; every 6 frames frame:lift cm (-1 no craft)/glow/radius mm:%s\n",
+                         warpStart, topGlow, worstGlow, curve.c_str());
+                    failures += worstGlow > .02f;
+                }
+
 #ifdef GRPP_VR_TRAIL_LAYER
                 // The play pointer: from the right hand to the craft at the busy
                 // moment, its colour over 6 s and its fade near the craft, and the
@@ -1491,10 +1554,10 @@ int main(int argc, char **argv) {
                         ps.pulse = .5f;
                         int hidden = 0, frames = 0, ended = 0, shots = 0, shotRise = 0;
                         float worstFollow = 0, topLift = 0, lastLift = -1, worstStep = 0,
-                              topShadow = 0;
+                              topGlow = 0, lastGlow = -1, worstGlow = 0;
                         std::string trace, curve;
                         // A shot or pickup from just before the exit, pasted over the
-                        // shadow at the top of the hover.
+                        // glow at the top of the hover.
                         bool haveStandIn = false;
                         Draw standIn{};
                         for (int k = 0; k < 1400 && !(ended && k > ended + 90); ++k) {
@@ -1522,6 +1585,11 @@ int main(int argc, char **argv) {
                             ++frames;
                             hidden += !s.pointerShown;
                             const bool craft = s.craftX >= 0;
+                            // The glow's strength, smooth frame to frame, also as it
+                            // fades out after the craft's gone.
+                            if (lastGlow >= 0)
+                                worstGlow = std::max(worstGlow, std::abs(s.glowStrength - lastGlow));
+                            lastGlow = s.glowStrength;
                             if (!haveStandIn && craft && k <= 10)
                                 for (const auto &d : c.draws())
                                     if (!d.referenceOnly && d.sheet >= 0 && !d.vrCraft &&
@@ -1538,17 +1606,20 @@ int main(int argc, char **argv) {
                                 if (lastLift >= 0)
                                     worstStep = std::max(worstStep, std::abs(s.craftLift - lastLift));
                                 lastLift = s.craftLift;
-                                topShadow = std::max(topShadow, s.shadowOpacity);
+                                topGlow = std::max(topGlow, s.glowStrength);
+                            }
+                            if ((craft && g->player().reverseTransition) ||
+                                (ended && k <= ended + 30)) {
                                 if (k % 6 == 0) {
                                     char item[64];
-                                    std::snprintf(item, sizeof item, " %d:%.2f/%.2f/%.1f", k,
-                                                  s.craftLift * 100, s.shadowOpacity,
-                                                  s.shadowRadius * 1000);
+                                    std::snprintf(item, sizeof item, " %d:%.2f/%.3f/%.1f", k,
+                                                  craft ? s.craftLift * 100 : 0.f, s.glowStrength,
+                                                  s.glowRadius * 1000);
                                     curve += item;
                                 }
                             }
                             if (craft) {
-                                // The end on the deck under the craft, where its shadow is,
+                                // The end on the deck under the craft, where its glow is,
                                 // whatever the core's height.
                                 const Vec3 want = vr::deckPoint(base, bench.renderer.frame(),
                                                                 s.craftX, s.craftY, 0, false);
@@ -1597,7 +1668,7 @@ int main(int argc, char **argv) {
                                 bench.dump(name);
                             };
                             // Close, from the right and above, so the gap between the
-                            // core and its shadow shows.
+                            // core and its glow shows.
                             auto oblique = [&](const std::string &name) {
                                 const Vec3 at = vr::deckPoint(base, bench.renderer.frame(),
                                                               s.craftX, s.craftY, 0, false);
@@ -1616,7 +1687,7 @@ int main(int argc, char **argv) {
                                     oblique(name);
                                 ++shots;
                                 if (rise && shotRise == 3 && haveStandIn) {
-                                    // A shot or pickup on the deck crossing the shadow.
+                                    // A shot or pickup on the deck crossing the glow.
                                     Canvas over = c;
                                     Draw d = standIn;
                                     d.x = s.craftX - d.width * .5f + 4;
@@ -1625,19 +1696,23 @@ int main(int argc, char **argv) {
                                     bench.renderer.pointer(ps);
                                     bench.renderer.source(over, false, 0, wl);
                                     bench.renderer.prepareFrame(k / 60.0);
-                                    eyes("clear-shadow-pickup");
-                                    oblique("clear-shadow-pickup");
-                                    // The same without the shadow, to compare.
-                                    bench.renderer.craftShadow(false);
+                                    eyes("clear-glow-pickup");
+                                    oblique("clear-glow-pickup");
+                                    // The same without the glow, to compare.
+                                    bench.renderer.craftGlow(false);
                                     bench.renderer.pointer(ps);
                                     bench.renderer.source(over, false, 0, wl);
                                     bench.renderer.prepareFrame(k / 60.0);
-                                    eyes("clear-noshadow-pickup");
-                                    oblique("clear-noshadow-pickup");
-                                    bench.renderer.craftShadow(true);
+                                    eyes("clear-noglow-pickup");
+                                    oblique("clear-noglow-pickup");
+                                    bench.renderer.craftGlow(true);
+                                    // Put the glow back as it was (no lag through the
+                                    // frame without it).
+                                    bench.renderer.source(c, false, 0, wl);
+                                    bench.renderer.prepareFrame(k / 60.0);
                                     both("[vr-bench] stage clear: sprite %d (sheet %d, %.0fx%.0f) "
-                                         "pasted on the deck over the shadow at frame %d: see "
-                                         "clear-shadow-pickup\n",
+                                         "pasted on the deck over the glow at frame %d: see "
+                                         "clear-glow-pickup\n",
                                          d.spriteId, d.sheet, d.width, d.height, k);
                                 }
                             }
@@ -1650,12 +1725,14 @@ int main(int argc, char **argv) {
                              exitAt, frames - hidden, frames, topLift, worstFollow, ended,
                              trace.c_str());
                         both("[vr-bench] stage clear hover: core up to %.2f cm (deck_craft_hover "
-                             "%.2f m), largest step in one frame %.3f cm, shadow darkening up to "
-                             "%.2f; every 6 frames frame:lift cm/shadow opacity/shadow radius mm:%s\n",
-                             topLift * 100, base.craftHover, worstStep * 100, topShadow,
-                             curve.c_str());
+                             "%.2f m), largest step in one frame %.3f cm, glow up to %.3f "
+                             "(deck_craft_glow %.2f), largest glow change in one frame %.4f; "
+                             "every 6 frames frame:lift cm/glow/glow radius mm:%s\n",
+                             topLift * 100, base.craftHover, worstStep * 100, topGlow,
+                             base.craftGlow, worstGlow, curve.c_str());
                         failures += hidden > 0 || worstFollow > .005f ||
-                                    topLift > base.craftHover + 1.e-4f || worstStep > .002f;
+                                    topLift > base.craftHover + 1.e-4f || worstStep > .002f ||
+                                    worstGlow > .02f;
                         bench.renderer.pointer({});
                     }
                 }
