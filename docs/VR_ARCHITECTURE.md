@@ -157,15 +157,21 @@ state or a random stream for it; `vr_world_isolation` still passes.
   core still comes down from the class's reach over its last 30%. The core isn't cut out of
   the HUD's rectangles, so a centred announcement can't punch a hole in the ship; the text
   is drawn over it.
-- Whenever the craft is off the deck (the exit's hover, the warp-in's landing) it leaves a
-  shadow straight under it on the deck: a soft filled ellipse the craft's size (the core
-  is a thin outline, and a blurred copy of its mask barely darkened anything). It's a
-  darkening, not a fill: drawn first in the playfield's pass in black with alpha, so it
-  dims the grid and stars behind the deck and everything on the deck (pickups, shots, the
-  world grid) is drawn over it. Its darkening is 0.85 at most, comes in over the first 2 cm
-  of height, and falls to 0.35 of that far up; its edge widens by 4 mm plus 12 cm a metre
-  (at most the craft's size). On a dark stretch of deck it only shows where grid or star
-  light passes under it.
+- Whenever the craft is off the deck (the exit's hover, the warp-in's landing) it lights
+  a soft round pool on the deck straight under it. It used to be a shadow, but the deck
+  under the craft is mostly black, and a shadow can only dim light that's already there.
+  The pool is the craft's own hue at full brightness (pink in play, violet for the exit's
+  darker core), so it reads as the ship's light rather than a new colour. It's light, not
+  a fill: drawn first in the playfield's pass with the beams' screen blend, falling off
+  as (1 - r^2)^2 to nothing at its edge, so everything on the deck (pickups, shots, the
+  world grid) is drawn over it or adds to it. Strength 0.45 x `deck_craft_glow`, coming
+  in over the first centimetre (so it's gone as the craft lands), divided by its spread
+  and fading by exp(-h / 0.3 m) higher up; its radius goes from half the craft's size to
+  the craft's size (spread 1 + 5 x height, at most 2). In practice 0.40 at about 1.5 cm,
+  0.25 at the 8 cm hover, 0.15 at 10 cm on a warp-in and almost nothing at 90 cm. The
+  strength shown follows that through two 100 ms lags, so it never pops: when the craft
+  goes at the end of the exit, or drops the last 2 cm in one frame at the end of a
+  warp-in, the glow fades out where it was over about 0.3 s.
 - The warp-in and a power-up collection run the other way: the pieces converge onto the
   craft, so each piece starts in the air and lands. They share drawing 9's negative branch
   with the exit; the exit is the reverse transition, a collection has the craft's flag 128
@@ -246,7 +252,7 @@ it lands).
   sweeps slowly and never flashes.
 - Fade: full strength from 8% of the way out of the hand until 35 cm before the craft, then
   down to nothing, ending 3 cm short, so the craft is never covered.
-- It always ends on the deck under the craft, where its shadow is: also while the core
+- It always ends on the deck under the craft, where its glow is: also while the core
   hovers through a stage clear or comes down through a warp-in (the core is marked as the
   craft in drawing 9's negative branch), so steering still reads as the ship being on the
   playfield. It's depth-tested against the lifted core, so it shows at 1/4 where it runs
@@ -287,7 +293,8 @@ overrides. `DioramaPlacement::applyEnvironment` reads them; `repair` clamps them
 | `deck_effect_small` | `GRPP_VR_DECK_EFFECT_SMALL` | 0.3 | 0-1 | Impact rings and the companion burst, as a share of `deck_effect_forward` |
 | `deck_near_fade` | `GRPP_VR_DECK_NEAR_FADE` | 0.4 m | 0.3-1.5 | Nothing in front of the deck is left by this distance from the eye |
 | `deck_trail_depth` | `GRPP_VR_DECK_TRAIL_DEPTH` | 0.25 m | 0-1 | How far the oldest follower in the craft's trail sinks behind the deck; 0 keeps the trail on the deck. The old `deck_trail_forward` (`GRPP_VR_DECK_TRAIL_FORWARD`) reads as this when it isn't set. Experimental |
-| `deck_craft_hover` | `GRPP_VR_DECK_CRAFT_HOVER` | 0.08 m | 0-0.3 | How far the craft's core hovers off the deck through a stage clear, where it's still in play; it leaves a shadow on the deck and the tether stays on the deck |
+| `deck_craft_hover` | `GRPP_VR_DECK_CRAFT_HOVER` | 0.08 m | 0-0.3 | How far the craft's core hovers off the deck through a stage clear, where it's still in play; it lights a glow on the deck and the tether stays on the deck |
+| `deck_craft_glow` | `GRPP_VR_DECK_CRAFT_GLOW` | 1 | 0-2 | Strength of the glow on the deck under the craft while it's off the deck (stage clear, warp-in); 0 turns it off |
 | `pointer_in_play` | `GRPP_VR_POINTER_IN_PLAY` | 1 | 0 or 1 | In live play the pointer runs from the hand to the craft; 0 hides it in play, as before |
 | `pointer_pulse` | `GRPP_VR_POINTER_PULSE` | 0.6 | 0-1 | How much the play pointer's light follows the game's sound: light 0.55 + 0.45 * this * level |
 
@@ -308,7 +315,7 @@ given, so an old 0.12 means the craft's particles reach 12 cm.
 | Ship (drawing 0), primary shots (2), secondary shots (15), pickups and heads (3), bodies (6), enemy shots and chain shots (10), companion (13), spawner stars (11), world grid cells and lasers | Screen-space sprites and beams | On the deck: one gameplay plane, so hits read right |
 | Impact rings (drawing 12: hit enemies, destroyed pods), companion burst (13 at scale >= 1) | As above | Small effects (`VrLayer::Effect1`), each cross at its own depth by radius |
 | Shattered enemies (drawing 1), reward bursts (5, no constructor in this source yet) | As above | Medium effects: shatter fragments on per-piece profiles over the shatter's life, reward crosses by spread |
-| The craft breaking up, leaving at a stage clear, warping in or collecting a power-up (drawing 9), the sheepiezapper lightning and target spark (HUD pass) | As above | Large effects: per-piece profiles (rising for the death and exit, landing for the warp-in and a collection), the bolt in an arc; the exit's core hovers `deck_craft_hover` up with a shadow on the deck under it, a collection's core stays on the deck; drawing 9 no longer stops at the old view's edges |
+| The craft breaking up, leaving at a stage clear, warping in or collecting a power-up (drawing 9), the sheepiezapper lightning and target spark (HUD pass) | As above | Large effects: per-piece profiles (rising for the death and exit, landing for the warp-in and a collection), the bolt in an arc; the exit's core hovers `deck_craft_hover` up with a glow on the deck under it, a collection's core stays on the deck; drawing 9 no longer stops at the old view's edges |
 | Death and revival announcements (drawing 16), stage intro text, the warp-out sprite | Screen space | Screen text (`VrLayer::Screen`): centred on the deck, on the HUD plane |
 | HUD (`hudAnchor` set) | Screen anchors | At the world deck's edges by anchor, on the HUD plane, unclipped, world-locked |
 | Pause menu, game over prompt | Centred overlay | Screen text on the HUD plane over the frozen world |
@@ -380,6 +387,7 @@ carry the disparity.
 | Trail into depth, tether through a stage clear | 2026-11-24 `vr-trail-invert` | Bench round, before (6c5fb00) and after. Trail at sheep power 2: the follower 9 cm in front of the deck before, 9 cm behind it after (renderer's deepest 0.088 m), no change frame to frame over 30 ticks; `trail-t0-side` and `-oblique` show it behind the deck. Stage clear on stage 1, one prepared frame per game update at 60 Hz: the play pointer shown on 695 of 695 frames, its end on the core to 0.0 mm the whole exit while the core rose to 0.90 m, then with no craft (frame 604 on) its end went from 83 cm off the deck to on it within 20 frames, with the dot (`clear-pointer-k*`). Full bench passes; `vr_world_isolation` passes | |
 | Small hover and a shadow at a stage clear | 2026-11-24 `vr-exit-shadow` | Bench round, stage clear on stage 1 at 60 Hz (`clear-*`). Core lift before: 1 - exp(-(p/0.15)^2) of 0.90 m, up to about 5 cm a game tick, ticks about 6 frames apart. After: up to 8.00 cm, every 6 frames 0.00 at frame 12, 0.49 at 102, 2.06 at 174, 4.16 at 240, 6.04 at 300, 7.38 at 360, 7.95 at 420, 8.00 from about 440 to the end at 604; largest change in one frame 0.42 mm. Tether end on the deck point under the craft to 0.0 mm the whole exit, shown on 695 of 695 frames. Shadow darkening comes in from 1 mm up, reaching 0.82 by 2 cm up and 0.74 at the top, edge 4 to 14 mm. A 5x5 sprite pasted on the deck over the shadow stays whole (`clear-shadow-pickup`); with and without the shadow, the light in the changed box goes x0.93 there, since the deck under the craft is mostly black between the grid's crosses at that moment | |
 | More depth for the warp-in and a collection | 2026-11-24 `vr-spawn-depth` | Bench round, before (f5cb57a) and after. Warp-in lift median/90%/max 0.22/0.70/0.90 m before, 0.51/0.83/0.90 after; piece median every 12 ticks 59, 59, 58, 57, 56, 54, 51, 48, 45, 42, 38, 34, 29, 24, 20, 15, 11, 7, 4, 2, 1, 0 cm before, 59, 71 (held to tick 96), 70, 70, 68, 65, 60, 54, 45, 36, 25, 15, 7, 2, 0 after. Power-up collection 0.24/0.70/0.90 m before, 0.49/0.82/0.90 after; piece median 57, 54, 46, 38, 26, 15, 6, 1, 0 cm before, 71, 71, 71, 68, 57, 36, 14, 2, 0 after; core 0 cm the whole way in both. Warp-in core unchanged (90 down to 2). Lowest start 0.36 m (0.09 before). Steepest drop in one game tick, from the profile: warp-in 7.7 to 11.3 cm, collection 19 to 21 cm. Nearest effect 0.600 m from the eye (near fade 0.4). Full bench and CTest pass, `vr_world_isolation` included | |
+| A glow under the hovering craft instead of a shadow | 2026-11-24 `vr-hover-glow` | Bench round at 60 Hz, one game tick a frame (`clear-*`, `warpin-glow-*`). Stage clear on stage 1: glow 0.004 from 0.09 cm up, 0.40 at its top around 1.4 cm, 0.33 at 4 cm, 0.25 from 8 cm to the end of the hover; radius 21 to 30 mm; after the craft goes (frame 604) 0.11, 0.05, 0.02, 0.005, gone by 630. Warp-in from tick 2287: 0.004 at 90 cm, 0.146 at 10 cm, 0.26 at 2.7 cm, then the core drops the last 2 cm in a frame and the glow fades out over about 0.3 s. Largest change in one frame 0.015 (stage clear) and 0.017 (warp-in); the bench fails above 0.02. A 5x5 pickup pasted into the glow at the top of the hover: its 65 bright pixels are identical with and without the glow (`clear-glow-pickup`, `clear-noglow-pickup`); the light in the glow's box goes from 15/6/8 to 36/6/53 mean RGB. Full bench and CTest pass, `vr_world_isolation` included | |
 
 Run the bench: `grpp_vr_bench <assets> <output dir>` from a `-DGRPP_VR=ON -DBUILD_TESTING=ON`
 build (needs zlib for the PNG writer). It plays stage 8 to its busiest mid-wave moment,
