@@ -25,7 +25,7 @@ struct DioramaPlacement {
     float effectMedium = .55f;  // deck_effect_medium: shatters and rewards, share of that
     float effectSmall = .3f;    // deck_effect_small: impact rings, share of that
     float nearFade = .4f;       // deck_near_fade: forward content is gone by this distance
-    float trailForward = .25f;  // deck_trail_forward: metres the craft's oldest follower rises
+    float trailDepth = .25f;    // deck_trail_depth: metres the craft's oldest follower sinks behind the deck
     float pointerInPlay = 1;    // pointer_in_play: 1 runs the pointer to the craft in play
     float pointerPulse = .6f;   // pointer_pulse: how much the play pointer pulses with sound
     float hudLift = .14f;       // HUD plane in front of the playfield
@@ -33,7 +33,7 @@ struct DioramaPlacement {
     float hudPlane() const { return hudLift; }
     // Metres a draw of this effect class comes forward at its full share (lift 1).
     // Class 3 is the largest (the craft), 2 medium, 1 small; 0 is the deck.
-    // Class 4 is the craft's trail (deck_trail_forward).
+    // Class 4 is the craft's trail (deck_trail_depth), which goes back, not forward.
     float effectReach(int effectClass) const;
     void applyEnvironment();    // GRPP_VR_DECK_DISTANCE, _DECK_HEIGHT, _DECK_WIDTH, ...
     void repair();              // clamps every key into its valid range
@@ -120,9 +120,12 @@ class DioramaRenderer final : public EyeRenderer {
         float nearestBackground = 0, farthestBackground = 0; // metres from the design eye
         float nearestForward = 0;                             // metres from the design eye
         float nearestEffect = 0;                              // metres from the design eye
+        float deepestTrail = 0;                               // metres the trail sinks behind the deck
         bool pointerShown = false, pointerOnDeck = false, pointerToCraft = false;
         float pointerColour[3]{}, pointerLight = 0, craftPresence = 0;
         float craftX = -1, craftY = -1; // deck logical, -1 when the canvas has no craft
+        float craftLift = 0;            // metres the craft (its core in the exit) is off the deck
+        float pointerEnd[3]{};          // where the play pointer ends, stage space
         float buildMs = 0, uploadMs = 0; // CPU: resampling and placement, then the uploads
     };
     const Stats &stats() const { return stats_; }
@@ -175,6 +178,7 @@ class DioramaRenderer final : public EyeRenderer {
     void addQuad(const std::array<std::array<float, 2>, 4> &logical, const std::array<float, 8> &uv,
                  const SpriteVertex &style, Kind kind, unsigned texture, Bucket where,
                  float lift = 0);
+    float reachOf(Bucket where) const;
     float liftOf(const Draw &d, Bucket where, bool end);
     Vec3 place(float x, float y, float depth, bool background, bool hud, float lift) const;
     float deckX(float x) const { return active_.originX + active_.scale * x; }

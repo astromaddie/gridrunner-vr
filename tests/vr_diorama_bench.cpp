@@ -1244,15 +1244,16 @@ int main(int argc, char **argv) {
                             std::string list;
                             for (float l : lifts)
                                 list += " " + std::to_string(int(std::lround(l * 100)));
-                            both("[vr-bench] trail tick %d+%d: %zu followers, lift oldest to "
-                                 "newest (cm):%s\n",
-                                 trailTick, k, lifts.size(), list.c_str());
+                            both("[vr-bench] trail tick %d+%d: %zu followers, depth behind the "
+                                 "deck oldest to newest (cm):%s; renderer's deepest %.3f m\n",
+                                 trailTick, k, lifts.size(), list.c_str(),
+                                 bench.renderer.stats().deepestTrail);
                             const std::string tag = "trail-t" + std::to_string(k);
                             views(c, tag, cx, cy);
 #ifdef GRPP_VR_TRAIL_LAYER
                             if (k == 0) {
                                 auto flat = base;
-                                flat.trailForward = 0;
+                                flat.trailDepth = 0;
                                 bench.renderer.placement(flat);
                                 views(c, "trail-flat", cx, cy);
                                 bench.renderer.placement(base);
@@ -1261,7 +1262,7 @@ int main(int argc, char **argv) {
                         }
                     }
                     both("[vr-bench] trail over 30 ticks: largest frame-to-frame change of a "
-                         "follower's lift %.4f m, nearest lifted content %.3f m from the design "
+                         "follower's depth %.4f m, nearest lifted content %.3f m from the design "
                          "eye (near fade %.2f)\n",
                          worstStep, nearest > 1.e8f ? 0.f : nearest, base.nearFade);
                     failures += nearest < 1.e8f && nearest < base.nearFade + .1f - 1.e-4f;
@@ -1457,6 +1458,121 @@ int main(int argc, char **argv) {
                              bx, by);
                     }
                     bench.renderer.pointer({});
+                }
+
+                // The play pointer through a stage clear: the craft's exit (the
+                // core rises to the reach) and on past its end with no craft. One
+                // prepared frame a game update at 60 Hz, so the 0.2 s fades run
+                // as on the headset; eye pairs at a few moments. It must show on
+                // every frame, and its end must follow the core while it's there.
+                {
+                    int exitAt = 0;
+                    {
+                        auto g = makeGame();
+                        g->start(1);
+                        for (int tick = 1; tick <= 40000 && !exitAt; ++tick) {
+                            g->step(input(tick));
+                            if (tick > 300 && g->player().transitionTicks < 0 &&
+                                g->player().reverseTransition)
+                                exitAt = tick;
+                        }
+                    }
+                    if (!exitAt)
+                        both("[vr-bench] stage clear pointer: no stage clear in this session\n");
+                    else {
+                        auto g = makeGame();
+                        g->start(1);
+                        for (int tick = 1; tick < exitAt - 10; ++tick)
+                            g->step(input(tick));
+                        const Vec3 hand{.22f, 1.0f, -.25f};
+                        vr::PointerState ps;
+                        ps.visible = true;
+                        ps.toCraft = true;
+                        ps.pulse = .5f;
+                        int hidden = 0, frames = 0, ended = 0, shots = 0, shotRise = 0;
+                        float worstFollow = 0, topLift = 0;
+                        std::string trace;
+                        for (int k = 0; k < 1400 && !(ended && k > ended + 90); ++k) {
+                            const int tick = exitAt - 10 + k;
+                            g->step(input(tick));
+                            g->renderNative(false, false);
+                            const Canvas c = g->worldCanvas();
+                            const auto wl = vr::worldLayout(g->player().worldWidth(),
+                                                            g->player().worldHeight(),
+                                                            g->canvas().height());
+                            // Aim at the deck a little left of centre, as a hand would
+                            // rest once the craft's gone.
+                            {
+                                const auto f = vr::deckFrame(base, wl.worldWidth, wl.worldHeight);
+                                const Vec3 at{f.centre.x - .1f, f.centre.y - .1f, f.centre.z};
+                                Vec3 d{at.x - hand.x, at.y - hand.y, at.z - hand.z};
+                                const float len = std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
+                                ps.aim = {{hand.x, hand.y, hand.z},
+                                          {d.x / len, d.y / len, d.z / len}};
+                            }
+                            bench.renderer.pointer(ps);
+                            bench.renderer.source(c, false, 0, wl);
+                            bench.renderer.prepareFrame(k / 60.0);
+                            const auto &s = bench.renderer.stats();
+                            ++frames;
+                            hidden += !s.pointerShown;
+                            const bool craft = s.craftX >= 0;
+                            if (craft) {
+                                // The end against the craft (the core) it was found at.
+                                const Vec3 want = vr::deckPoint(base, bench.renderer.frame(),
+                                                                s.craftX, s.craftY, 0, false,
+                                                                false, s.craftLift);
+                                if (s.craftPresence >= 1) {
+                                    const float dx = s.pointerEnd[0] - want.x,
+                                                dy = s.pointerEnd[1] - want.y,
+                                                dz = s.pointerEnd[2] - want.z;
+                                    worstFollow = std::max(worstFollow,
+                                                           std::sqrt(dx * dx + dy * dy + dz * dz));
+                                }
+                                topLift = std::max(topLift, s.craftLift);
+                            }
+                            if (!ended && k > 12 && !craft)
+                                ended = k;
+                            if (k % 24 == 0 || k == ended) {
+                                char item[64];
+                                // And how far off the deck the beam ends.
+                                const auto &fr = bench.renderer.frame();
+                                const float off = (s.pointerEnd[0] - fr.centre.x) * fr.normal.x +
+                                                  (s.pointerEnd[1] - fr.centre.y) * fr.normal.y +
+                                                  (s.pointerEnd[2] - fr.centre.z) * fr.normal.z;
+                                std::snprintf(item, sizeof item, " %d:%s%.0f/%.2f/%.0f%s", k,
+                                              craft ? "" : "-", craft ? s.craftLift * 100 : 0.f,
+                                              s.craftPresence, off * 100,
+                                              s.pointerShown ? "" : "!");
+                                trace += item;
+                            }
+                            // Rising (core 30 cm up), at the top, just after the craft's
+                            // gone and settled there.
+                            const bool rise = craft && ((shotRise == 0 && s.craftLift >= .3f) ||
+                                                        (shotRise == 1 && s.craftLift >= .88f));
+                            shotRise += rise;
+                            const bool shot =
+                                rise || (ended && (k == ended + 3 || k == ended + 60));
+                            if (shot && !skipRender()) {
+                                for (int eye = 0; eye < 2; ++eye)
+                                    bench.renderer.renderEye(
+                                        eye, eyeView({seated, 0, 0}, (eye ? .5f : -.5f) * Ipd,
+                                                     1.f, EyeSize,
+                                                     eye ? bench.right.framebuffer
+                                                         : bench.left.framebuffer));
+                                bench.dump("clear-pointer-k" + std::to_string(k));
+                                ++shots;
+                            }
+                        }
+                        both("[vr-bench] stage clear pointer from tick %d (stage 1): shown on %d "
+                             "of %d frames, core up to %.2f m, end off the core by at most %.4f "
+                             "m while it's there, no craft from frame %d; every 24 frames "
+                             "frame:core lift cm/presence/beam end off the deck cm (- no craft, ! hidden):%s\n",
+                             exitAt, frames - hidden, frames, topLift, worstFollow, ended,
+                             trace.c_str());
+                        failures += hidden > 0 || worstFollow > .005f;
+                        bench.renderer.pointer({});
+                    }
                 }
 
                 // The sound pulse: the game's own sounds through the real mixer
