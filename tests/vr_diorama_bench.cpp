@@ -1490,8 +1490,13 @@ int main(int argc, char **argv) {
                         ps.toCraft = true;
                         ps.pulse = .5f;
                         int hidden = 0, frames = 0, ended = 0, shots = 0, shotRise = 0;
-                        float worstFollow = 0, topLift = 0;
-                        std::string trace;
+                        float worstFollow = 0, topLift = 0, lastLift = -1, worstStep = 0,
+                              topShadow = 0;
+                        std::string trace, curve;
+                        // A shot or pickup from just before the exit, pasted over the
+                        // shadow at the top of the hover.
+                        bool haveStandIn = false;
+                        Draw standIn{};
                         for (int k = 0; k < 1400 && !(ended && k > ended + 90); ++k) {
                             const int tick = exitAt - 10 + k;
                             g->step(input(tick));
@@ -1517,11 +1522,36 @@ int main(int argc, char **argv) {
                             ++frames;
                             hidden += !s.pointerShown;
                             const bool craft = s.craftX >= 0;
+                            if (!haveStandIn && craft && k <= 10)
+                                for (const auto &d : c.draws())
+                                    if (!d.referenceOnly && d.sheet >= 0 && !d.vrCraft &&
+                                        d.vrLayer == VrLayer::Play && d.hudAnchor == HudAnchor::None &&
+                                        d.spriteId != 111 && d.width >= 3 && d.width <= 24 &&
+                                        std::abs(d.x + d.width * .5f - s.craftX) < 40 &&
+                                        std::abs(d.y + d.height * .5f - s.craftY) < 60) {
+                                        standIn = d;
+                                        haveStandIn = true;
+                                        break;
+                                    }
+                            if (craft && g->player().reverseTransition) {
+                                // The core's hover: smooth, no step.
+                                if (lastLift >= 0)
+                                    worstStep = std::max(worstStep, std::abs(s.craftLift - lastLift));
+                                lastLift = s.craftLift;
+                                topShadow = std::max(topShadow, s.shadowOpacity);
+                                if (k % 6 == 0) {
+                                    char item[64];
+                                    std::snprintf(item, sizeof item, " %d:%.2f/%.2f/%.1f", k,
+                                                  s.craftLift * 100, s.shadowOpacity,
+                                                  s.shadowRadius * 1000);
+                                    curve += item;
+                                }
+                            }
                             if (craft) {
-                                // The end against the craft (the core) it was found at.
+                                // The end on the deck under the craft, where its shadow is,
+                                // whatever the core's height.
                                 const Vec3 want = vr::deckPoint(base, bench.renderer.frame(),
-                                                                s.craftX, s.craftY, 0, false,
-                                                                false, s.craftLift);
+                                                                s.craftX, s.craftY, 0, false);
                                 if (s.craftPresence >= 1) {
                                     const float dx = s.pointerEnd[0] - want.x,
                                                 dy = s.pointerEnd[1] - want.y,
@@ -1546,31 +1576,86 @@ int main(int argc, char **argv) {
                                               s.pointerShown ? "" : "!");
                                 trace += item;
                             }
-                            // Rising (core 30 cm up), at the top, just after the craft's
-                            // gone and settled there.
-                            const bool rise = craft && ((shotRise == 0 && s.craftLift >= .3f) ||
-                                                        (shotRise == 1 && s.craftLift >= .88f));
+                            // Rising (a quarter and 60% of the hover), at the top, just
+                            // after the craft's gone and settled there.
+                            const float hover = base.craftHover;
+                            const bool rise =
+                                craft && g->player().reverseTransition &&
+                                ((shotRise == 0 && s.craftLift >= .25f * hover) ||
+                                 (shotRise == 1 && s.craftLift >= .6f * hover) ||
+                                 (shotRise == 2 && s.craftLift >= .999f * hover));
                             shotRise += rise;
                             const bool shot =
                                 rise || (ended && (k == ended + 3 || k == ended + 60));
-                            if (shot && !skipRender()) {
+                            auto eyes = [&](const std::string &name) {
                                 for (int eye = 0; eye < 2; ++eye)
                                     bench.renderer.renderEye(
                                         eye, eyeView({seated, 0, 0}, (eye ? .5f : -.5f) * Ipd,
                                                      1.f, EyeSize,
                                                      eye ? bench.right.framebuffer
                                                          : bench.left.framebuffer));
-                                bench.dump("clear-pointer-k" + std::to_string(k));
+                                bench.dump(name);
+                            };
+                            // Close, from the right and above, so the gap between the
+                            // core and its shadow shows.
+                            auto oblique = [&](const std::string &name) {
+                                const Vec3 at = vr::deckPoint(base, bench.renderer.frame(),
+                                                              s.craftX, s.craftY, 0, false);
+                                for (int eye = 0; eye < 2; ++eye)
+                                    bench.renderer.renderEye(
+                                        eye, eyeView({{at.x + .45f, at.y + .25f, at.z + .45f}, 45, -25},
+                                                     (eye ? .5f : -.5f) * Ipd, .3f, EyeSize,
+                                                     eye ? bench.right.framebuffer
+                                                         : bench.left.framebuffer));
+                                bench.dump(name + "-oblique", false);
+                            };
+                            if (shot && !skipRender()) {
+                                const std::string name = "clear-pointer-k" + std::to_string(k);
+                                eyes(name);
+                                if (craft)
+                                    oblique(name);
                                 ++shots;
+                                if (rise && shotRise == 3 && haveStandIn) {
+                                    // A shot or pickup on the deck crossing the shadow.
+                                    Canvas over = c;
+                                    Draw d = standIn;
+                                    d.x = s.craftX - d.width * .5f + 4;
+                                    d.y = s.craftY - d.height * .5f + 6;
+                                    over.appendDraw(d);
+                                    bench.renderer.pointer(ps);
+                                    bench.renderer.source(over, false, 0, wl);
+                                    bench.renderer.prepareFrame(k / 60.0);
+                                    eyes("clear-shadow-pickup");
+                                    oblique("clear-shadow-pickup");
+                                    // The same without the shadow, to compare.
+                                    bench.renderer.craftShadow(false);
+                                    bench.renderer.pointer(ps);
+                                    bench.renderer.source(over, false, 0, wl);
+                                    bench.renderer.prepareFrame(k / 60.0);
+                                    eyes("clear-noshadow-pickup");
+                                    oblique("clear-noshadow-pickup");
+                                    bench.renderer.craftShadow(true);
+                                    both("[vr-bench] stage clear: sprite %d (sheet %d, %.0fx%.0f) "
+                                         "pasted on the deck over the shadow at frame %d: see "
+                                         "clear-shadow-pickup\n",
+                                         d.spriteId, d.sheet, d.width, d.height, k);
+                                }
                             }
                         }
                         both("[vr-bench] stage clear pointer from tick %d (stage 1): shown on %d "
-                             "of %d frames, core up to %.2f m, end off the core by at most %.4f "
-                             "m while it's there, no craft from frame %d; every 24 frames "
-                             "frame:core lift cm/presence/beam end off the deck cm (- no craft, ! hidden):%s\n",
+                             "of %d frames, core up to %.2f m, end off the deck point under the "
+                             "craft by at most %.4f m while it's there, no craft from frame %d; "
+                             "every 24 frames frame:core lift cm/presence/beam end off the deck "
+                             "cm (- no craft, ! hidden):%s\n",
                              exitAt, frames - hidden, frames, topLift, worstFollow, ended,
                              trace.c_str());
-                        failures += hidden > 0 || worstFollow > .005f;
+                        both("[vr-bench] stage clear hover: core up to %.2f cm (deck_craft_hover "
+                             "%.2f m), largest step in one frame %.3f cm, shadow darkening up to "
+                             "%.2f; every 6 frames frame:lift cm/shadow opacity/shadow radius mm:%s\n",
+                             topLift * 100, base.craftHover, worstStep * 100, topShadow,
+                             curve.c_str());
+                        failures += hidden > 0 || worstFollow > .005f ||
+                                    topLift > base.craftHover + 1.e-4f || worstStep > .002f;
                         bench.renderer.pointer({});
                     }
                 }

@@ -26,6 +26,7 @@ struct DioramaPlacement {
     float effectSmall = .3f;    // deck_effect_small: impact rings, share of that
     float nearFade = .4f;       // deck_near_fade: forward content is gone by this distance
     float trailDepth = .25f;    // deck_trail_depth: metres the craft's oldest follower sinks behind the deck
+    float craftHover = .08f;    // deck_craft_hover: metres the craft's core hovers off the deck through a stage clear
     float pointerInPlay = 1;    // pointer_in_play: 1 runs the pointer to the craft in play
     float pointerPulse = .6f;   // pointer_pulse: how much the play pointer pulses with sound
     float hudLift = .14f;       // HUD plane in front of the playfield
@@ -125,6 +126,8 @@ class DioramaRenderer final : public EyeRenderer {
         float pointerColour[3]{}, pointerLight = 0, craftPresence = 0;
         float craftX = -1, craftY = -1; // deck logical, -1 when the canvas has no craft
         float craftLift = 0;            // metres the craft (its core in the exit) is off the deck
+        float shadowOpacity = 0;        // the craft's shadow on the deck: darkening at its middle
+        float shadowRadius = 0;         // and its blur radius, metres (0 when there's no shadow)
         float pointerEnd[3]{};          // where the play pointer ends, stage space
         float buildMs = 0, uploadMs = 0; // CPU: resampling and placement, then the uploads
     };
@@ -133,6 +136,8 @@ class DioramaRenderer final : public EyeRenderer {
     uint64_t contentHash() const;
     // Beam quads end where their light rounds away (on by default; GRPP_VR_TIGHT_BEAMS=0 off).
     void tightBeams(bool on) { tightBeams_ = on; }
+    // The craft's shadow on the deck while it's up (on by default; the bench turns it off to compare).
+    void craftShadow(bool on) { craftShadow_ = on; }
 
   private:
     // Five RGBA32F texels in the beam texture.
@@ -161,6 +166,13 @@ class DioramaRenderer final : public EyeRenderer {
     // The play pointer's target and look, updated once per prepareFrame.
     bool craftSeen_ = false;
     Vec3 craftAt_{};
+    // The craft's draw this frame when it's off the deck, for its shadow.
+    const Draw *shadowOf_ = nullptr;
+    float shadowLift_ = 0;
+    // The craft's height off the deck as shown, smoothed at display time.
+    float craftHoverA_ = 0, craftHoverB_ = 0, craftHoverShown_ = 0;
+    double frameStep_ = -1;
+    bool craftShadow_ = true;
     float craftPresence_ = 0, pointerLight_ = 1, craftFadeStart_ = .7f;
     std::array<float, 3> pointerColour_{.55f, .95f, 1.f};
     double lastSeconds_ = -1;
@@ -174,7 +186,7 @@ class DioramaRenderer final : public EyeRenderer {
     Bucket bucket(const Draw &d, bool star) const;
     void addDraw(const Draw &d, bool star, Bucket where);
     void addBeam(const Draw &d, bool background, Bucket where);
-    void addSprite(const Draw &d, Bucket where);
+    void addSprite(const Draw &d, Bucket where, float shadowLift = -1);
     void addQuad(const std::array<std::array<float, 2>, 4> &logical, const std::array<float, 8> &uv,
                  const SpriteVertex &style, Kind kind, unsigned texture, Bucket where,
                  float lift = 0);

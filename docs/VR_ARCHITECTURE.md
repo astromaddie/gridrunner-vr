@@ -144,10 +144,28 @@ state or a random stream for it; `vr_world_isolation` still passes.
   its pieces fan out in a neat V. Each piece has its own profile, hashed from its place in
   the craft and fixed for its life, run on the sequence's progress (|transition ticks| /
   100): a quarter stay low (0.1 to 0.35 of the reach), the rest go 0.45 to 1, each starts
-  up to 12 frames late and rises over 10 to 35 frames from zero slope. The core sprite
-  rises all the way to the reach over about 30 frames of the exit (and settles back onto
-  the deck through a warp-in), and it isn't cut out of the HUD's rectangles, so a centred
-  announcement can't punch a hole in the ship; the text is drawn over it.
+  up to 12 frames late and rises over 10 to 35 frames from zero slope. The exit's pieces
+  still fly out like that: they start from the trail's places and spread across the whole
+  deck, so few of them cross the craft, and the stage clear's warp-out is still a show.
+- The core sprite is still the craft in play through the exit (you steer it and collect
+  power-ups), so it only hovers: `deck_craft_hover` (8 cm) times a smootherstep over the
+  first 75% of the exit (zero slope and zero acceleration at both ends), then held. 8 cm is
+  clearly off the deck in stereo (about 2 px of extra disparity at 1.5 m) and stays well
+  under the HUD plane (14 cm). The game moves the exit and the warp-in on in ticks about 6
+  display frames apart, so the renderer smooths the craft's height at display time (two
+  40 ms lags, reset when a craft shows up), which turns the stairs into a ramp. The warp-in's
+  core still comes down from the class's reach over its last 30%. The core isn't cut out of
+  the HUD's rectangles, so a centred announcement can't punch a hole in the ship; the text
+  is drawn over it.
+- Whenever the craft is off the deck (the exit's hover, the warp-in's landing) it leaves a
+  shadow straight under it on the deck: a soft filled ellipse the craft's size (the core
+  is a thin outline, and a blurred copy of its mask barely darkened anything). It's a
+  darkening, not a fill: drawn first in the playfield's pass in black with alpha, so it
+  dims the grid and stars behind the deck and everything on the deck (pickups, shots, the
+  world grid) is drawn over it. Its darkening is 0.85 at most, comes in over the first 2 cm
+  of height, and falls to 0.35 of that far up; its edge widens by 4 mm plus 12 cm a metre
+  (at most the craft's size). On a dark stretch of deck it only shows where grid or star
+  light passes under it.
 - The warp-in and a power-up collection run the other way: the pieces converge onto the
   craft, so each piece starts in the air and lands. They share drawing 9's negative branch
   with the exit; the exit is the reverse transition, a collection has the craft's flag 128
@@ -226,9 +244,11 @@ it lands).
   sweeps slowly and never flashes.
 - Fade: full strength from 8% of the way out of the hand until 35 cm before the craft, then
   down to nothing, ending 3 cm short, so the craft is never covered.
-- It never just goes. Through a stage clear it follows the craft's core up off the deck to
-  0.9 m, and through a warp-in it follows the core back down (the core is marked as the
-  craft in drawing 9's negative branch). When there's no craft at all (after the exit, a
+- It always ends on the deck under the craft, where its shadow is: also while the core
+  hovers through a stage clear or comes down through a warp-in (the core is marked as the
+  craft in drawing 9's negative branch), so steering still reads as the ship being on the
+  playfield. It's depth-tested against the lifted core, so it shows at 1/4 where it runs
+  under it. It never just goes. When there's no craft at all (after the exit, a
   death's break-up, the gap before a warp-in) its end slides over 0.2 s to where the aim
   meets the deck and the menu's dot grows there, in the same colour, with a 4 cm taper
   into the dot; it slides back onto the craft the same way when one shows up. Collecting
@@ -265,6 +285,7 @@ overrides. `DioramaPlacement::applyEnvironment` reads them; `repair` clamps them
 | `deck_effect_small` | `GRPP_VR_DECK_EFFECT_SMALL` | 0.3 | 0-1 | Impact rings and the companion burst, as a share of `deck_effect_forward` |
 | `deck_near_fade` | `GRPP_VR_DECK_NEAR_FADE` | 0.4 m | 0.3-1.5 | Nothing in front of the deck is left by this distance from the eye |
 | `deck_trail_depth` | `GRPP_VR_DECK_TRAIL_DEPTH` | 0.25 m | 0-1 | How far the oldest follower in the craft's trail sinks behind the deck; 0 keeps the trail on the deck. The old `deck_trail_forward` (`GRPP_VR_DECK_TRAIL_FORWARD`) reads as this when it isn't set. Experimental |
+| `deck_craft_hover` | `GRPP_VR_DECK_CRAFT_HOVER` | 0.08 m | 0-0.3 | How far the craft's core hovers off the deck through a stage clear, where it's still in play; it leaves a shadow on the deck and the tether stays on the deck |
 | `pointer_in_play` | `GRPP_VR_POINTER_IN_PLAY` | 1 | 0 or 1 | In live play the pointer runs from the hand to the craft; 0 hides it in play, as before |
 | `pointer_pulse` | `GRPP_VR_POINTER_PULSE` | 0.6 | 0-1 | How much the play pointer's light follows the game's sound: light 0.55 + 0.45 * this * level |
 
@@ -285,7 +306,7 @@ given, so an old 0.12 means the craft's particles reach 12 cm.
 | Ship (drawing 0), primary shots (2), secondary shots (15), pickups and heads (3), bodies (6), enemy shots and chain shots (10), companion (13), spawner stars (11), world grid cells and lasers | Screen-space sprites and beams | On the deck: one gameplay plane, so hits read right |
 | Impact rings (drawing 12: hit enemies, destroyed pods), companion burst (13 at scale >= 1) | As above | Small effects (`VrLayer::Effect1`), each cross at its own depth by radius |
 | Shattered enemies (drawing 1), reward bursts (5, no constructor in this source yet) | As above | Medium effects: shatter fragments on per-piece profiles over the shatter's life, reward crosses by spread |
-| The craft breaking up, leaving at a stage clear, warping in or collecting a power-up (drawing 9), the sheepiezapper lightning and target spark (HUD pass) | As above | Large effects: per-piece profiles (rising for the death and exit, landing for the warp-in and a collection), the bolt in an arc; a collection's core stays on the deck; drawing 9 no longer stops at the old view's edges |
+| The craft breaking up, leaving at a stage clear, warping in or collecting a power-up (drawing 9), the sheepiezapper lightning and target spark (HUD pass) | As above | Large effects: per-piece profiles (rising for the death and exit, landing for the warp-in and a collection), the bolt in an arc; the exit's core hovers `deck_craft_hover` up with a shadow on the deck under it, a collection's core stays on the deck; drawing 9 no longer stops at the old view's edges |
 | Death and revival announcements (drawing 16), stage intro text, the warp-out sprite | Screen space | Screen text (`VrLayer::Screen`): centred on the deck, on the HUD plane |
 | HUD (`hudAnchor` set) | Screen anchors | At the world deck's edges by anchor, on the HUD plane, unclipped, world-locked |
 | Pause menu, game over prompt | Centred overlay | Screen text on the HUD plane over the frozen world |
@@ -355,6 +376,7 @@ carry the disparity.
 | Enhanced artwork, flat against VR | 2026-11-23 `vr-enhanced-parity` | `grpp_vr_compare`, flat 720x960 against the design eye, same moment. Light VR/flat: splash x0.98, title x0.97, about menu x0.96, level select x1.20 before the panel HUD fix and x0.95 after; orange menu text 244.8/100.7/4.2 in both. What's left on panels is the stars (far stars fade over the last quarter of their travel in VR) and the mipmapped artwork; the tunnel off changes nothing (x0.96 to x0.97). Line width across one beam: 3.13 px in both, 0.100 degrees. The grid, same lattice: light x1.02. Busy moment and death: VR x0.84 and x1.02, from the whole world (grid from the centred camera, HUD at the world's edges, announcements centred on the world, effects lifted). Play beams and content hash unchanged on the bench (57,714, 7baace1dbbad2100); llvmpipe 59.1/65.2 against 60.8/65.5 ms per eye, one run each. Frame, forced runs, `--play`, same booking, headset awake but facing off the deck: `gpu_eye` 1.26/1.55 before, 1.27/1.56 after | |
 | Trail, converging sequences, shatter profiles, play pointer | 2026-11-24 `vr-trails-pointer` | Bench round (`round-trails.txt`; the session chases power-ups so the craft collects some). Trail at sheep power 2: the follower 9 cm up (3.6 before the curve change, 0 flat), no change frame to frame over 30 ticks, nearest 1.41 m from the eye. Warp-in median/90%/max 0.21/0.69/0.90 m before, 0.22/0.70/0.90 after, piece median every 12 ticks 59 down to 0 in both (the old exit profile run backwards already landed the pieces; now each piece has its own landing time). Power-up collection 0.24/0.70/0.90 m, piece median 57, 54, 46, 38, 26, 15, 6, 1, 0 cm every 12 ticks, core 0 cm the whole way (it used to sit at 75 cm). Shatter median every 12 ticks 11, 21, 28, 30 ... 38 cm before, 3, 14, 24, 30 ... 32 after, max 0.47 to 0.48 m. Nearest effect 0.60 m (near fade 0.4). Play pointer: hue sweeps red, magenta, blue, cyan, green, yellow over 0 to 5 s; light added along the beam 334 at 30 to 70% of the way, 269 at 80%, 94 at 90%, 25 at 95%, 0 at 99%; faint across a 45 cm lifted block. Sound pulse over the game's own sounds through the real mixer (`audio-trace.txt`): light 0.69 while firing, 0.77 just after the death, 0.63 in the tail after, top 0.80, largest change in one frame 0.022. Busy moment content hash unchanged (d9ef9d76eeb0c410). Frame, forced runs in one booking, headset awake, `--play`, trail and play pointer off/on by key: `gpu_eye` 2.67-2.84/2.92-3.16 and 2.14-2.33/2.20-2.42 off, 2.23-2.37/2.34-2.45 and 0.71-0.76 on (the last facing away), so the spread is where the headset faced, not the change | |
 | Trail into depth, tether through a stage clear | 2026-11-24 `vr-trail-invert` | Bench round, before (6c5fb00) and after. Trail at sheep power 2: the follower 9 cm in front of the deck before, 9 cm behind it after (renderer's deepest 0.088 m), no change frame to frame over 30 ticks; `trail-t0-side` and `-oblique` show it behind the deck. Stage clear on stage 1, one prepared frame per game update at 60 Hz: the play pointer shown on 695 of 695 frames, its end on the core to 0.0 mm the whole exit while the core rose to 0.90 m, then with no craft (frame 604 on) its end went from 83 cm off the deck to on it within 20 frames, with the dot (`clear-pointer-k*`). Full bench passes; `vr_world_isolation` passes | |
+| Small hover and a shadow at a stage clear | 2026-11-24 `vr-exit-shadow` | Bench round, stage clear on stage 1 at 60 Hz (`clear-*`). Core lift before: 1 - exp(-(p/0.15)^2) of 0.90 m, up to about 5 cm a game tick, ticks about 6 frames apart. After: up to 8.00 cm, every 6 frames 0.00 at frame 12, 0.49 at 102, 2.06 at 174, 4.16 at 240, 6.04 at 300, 7.38 at 360, 7.95 at 420, 8.00 from about 440 to the end at 604; largest change in one frame 0.42 mm. Tether end on the deck point under the craft to 0.0 mm the whole exit, shown on 695 of 695 frames. Shadow darkening comes in from 1 mm up, reaching 0.82 by 2 cm up and 0.74 at the top, edge 4 to 14 mm. A 5x5 sprite pasted on the deck over the shadow stays whole (`clear-shadow-pickup`); with and without the shadow, the light in the changed box goes x0.93 there, since the deck under the craft is mostly black between the grid's crosses at that moment | |
 
 Run the bench: `grpp_vr_bench <assets> <output dir>` from a `-DGRPP_VR=ON -DBUILD_TESTING=ON`
 build (needs zlib for the PNG writer). It plays stage 8 to its busiest mid-wave moment,
