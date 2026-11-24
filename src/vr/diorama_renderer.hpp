@@ -26,7 +26,7 @@ struct DioramaPlacement {
     float effectSmall = .3f;    // deck_effect_small: impact rings, share of that
     float nearFade = .4f;       // deck_near_fade: forward content is gone by this distance
     float trailDepth = .25f;    // deck_trail_depth: metres the craft's oldest follower sinks behind the deck
-    float craftHover = .08f;    // deck_craft_hover: metres the craft's core hovers off the deck through a stage clear
+    float craftRise = .9f;      // deck_craft_rise: metres the craft's core rises at a stage clear, at most the large effect reach
     float craftGlow = 1;        // deck_craft_glow: strength of the glow on the deck under the craft while it's up
     float pointerInPlay = 1;    // pointer_in_play: 1 runs the pointer to the craft in play
     float pointerPulse = .6f;   // pointer_pulse: how much the play pointer pulses with sound

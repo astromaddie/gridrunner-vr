@@ -1555,6 +1555,12 @@ int main(int argc, char **argv) {
                         int hidden = 0, frames = 0, ended = 0, shots = 0, shotRise = 0;
                         float worstFollow = 0, topLift = 0, lastLift = -1, worstStep = 0,
                               topGlow = 0, lastGlow = -1, worstGlow = 0;
+                        // The rise: never down, slow at first and faster as it goes.
+                        // Lift at a quarter and half of the exit, and the largest step
+                        // in each half.
+                        const float rise = std::min(base.craftRise, base.effectReach(3));
+                        float worstDrop = 0, liftQuarter = -1, liftHalf = -1, stepEarly = 0,
+                              stepLate = 0;
                         std::string trace, curve;
                         // A shot or pickup from just before the exit, pasted over the
                         // glow at the top of the hover.
@@ -1601,10 +1607,23 @@ int main(int argc, char **argv) {
                                         haveStandIn = true;
                                         break;
                                     }
+                            const float exitShare =
+                                g->player().reverseTransition
+                                    ? std::min(float(-g->player().transitionTicks) / 100.f, 1.f)
+                                    : 0.f;
                             if (craft && g->player().reverseTransition) {
-                                // The core's hover: smooth, no step.
-                                if (lastLift >= 0)
-                                    worstStep = std::max(worstStep, std::abs(s.craftLift - lastLift));
+                                // The core's rise: never down, no jump.
+                                if (lastLift >= 0) {
+                                    const float step = s.craftLift - lastLift;
+                                    worstStep = std::max(worstStep, std::abs(step));
+                                    worstDrop = std::min(worstDrop, step);
+                                    (exitShare <= .5f ? stepEarly : stepLate) =
+                                        std::max(exitShare <= .5f ? stepEarly : stepLate, step);
+                                }
+                                if (liftQuarter < 0 && exitShare >= .25f)
+                                    liftQuarter = s.craftLift;
+                                if (liftHalf < 0 && exitShare >= .5f)
+                                    liftHalf = s.craftLift;
                                 lastLift = s.craftLift;
                                 topGlow = std::max(topGlow, s.glowStrength);
                             }
@@ -1647,17 +1666,16 @@ int main(int argc, char **argv) {
                                               s.pointerShown ? "" : "!");
                                 trace += item;
                             }
-                            // Rising (a quarter and 60% of the hover), at the top, just
-                            // after the craft's gone and settled there.
-                            const float hover = base.craftHover;
-                            const bool rise =
+                            // Rising (25%, 60% and 90% of the exit), just after the
+                            // craft's gone and settled there.
+                            const bool riseShot =
                                 craft && g->player().reverseTransition &&
-                                ((shotRise == 0 && s.craftLift >= .25f * hover) ||
-                                 (shotRise == 1 && s.craftLift >= .6f * hover) ||
-                                 (shotRise == 2 && s.craftLift >= .999f * hover));
-                            shotRise += rise;
+                                ((shotRise == 0 && exitShare >= .25f) ||
+                                 (shotRise == 1 && exitShare >= .6f) ||
+                                 (shotRise == 2 && exitShare >= .9f));
+                            shotRise += riseShot;
                             const bool shot =
-                                rise || (ended && (k == ended + 3 || k == ended + 60));
+                                riseShot || (ended && (k == ended + 3 || k == ended + 60));
                             auto eyes = [&](const std::string &name) {
                                 for (int eye = 0; eye < 2; ++eye)
                                     bench.renderer.renderEye(
@@ -1667,14 +1685,20 @@ int main(int argc, char **argv) {
                                                          : bench.left.framebuffer));
                                 bench.dump(name);
                             };
-                            // Close, from the right and above, so the gap between the
-                            // core and its glow shows.
+                            // From the right and above, so the gap between the core and
+                            // its glow shows: aimed halfway between them, backing off as
+                            // the core rises so both stay in view.
                             auto oblique = [&](const std::string &name) {
+                                const float lift = craft ? s.craftLift : 0.f,
+                                            back = 1.f + 2.f * lift;
                                 const Vec3 at = vr::deckPoint(base, bench.renderer.frame(),
-                                                              s.craftX, s.craftY, 0, false);
+                                                              s.craftX, s.craftY, 0, false, false,
+                                                              .5f * lift);
                                 for (int eye = 0; eye < 2; ++eye)
                                     bench.renderer.renderEye(
-                                        eye, eyeView({{at.x + .45f, at.y + .25f, at.z + .45f}, 45, -25},
+                                        eye, eyeView({{at.x + .45f * back, at.y + .25f * back,
+                                                       at.z + .45f * back},
+                                                      45, -25},
                                                      (eye ? .5f : -.5f) * Ipd, .3f, EyeSize,
                                                      eye ? bench.right.framebuffer
                                                          : bench.left.framebuffer));
@@ -1686,8 +1710,9 @@ int main(int argc, char **argv) {
                                 if (craft)
                                     oblique(name);
                                 ++shots;
-                                if (rise && shotRise == 3 && haveStandIn) {
-                                    // A shot or pickup on the deck crossing the glow.
+                                if (riseShot && shotRise == 1 && haveStandIn) {
+                                    // A shot or pickup on the deck crossing the glow, a
+                                    // quarter of the way up, while the glow is still strong.
                                     Canvas over = c;
                                     Draw d = standIn;
                                     d.x = s.craftX - d.width * .5f + 4;
@@ -1724,16 +1749,100 @@ int main(int argc, char **argv) {
                              "cm (- no craft, ! hidden):%s\n",
                              exitAt, frames - hidden, frames, topLift, worstFollow, ended,
                              trace.c_str());
-                        both("[vr-bench] stage clear hover: core up to %.2f cm (deck_craft_hover "
-                             "%.2f m), largest step in one frame %.3f cm, glow up to %.3f "
-                             "(deck_craft_glow %.2f), largest glow change in one frame %.4f; "
+                        both("[vr-bench] stage clear rise: core up to %.2f cm (deck_craft_rise "
+                             "%.2f m, reach %.2f m, so %.2f cm), %.2f cm at a quarter of the exit "
+                             "and %.2f cm at half, largest step in one frame %.3f cm in the first "
+                             "half and %.3f cm in the second, largest drop %.4f cm, glow up to "
+                             "%.3f (deck_craft_glow %.2f), largest glow change in one frame %.4f; "
                              "every 6 frames frame:lift cm/glow/glow radius mm:%s\n",
-                             topLift * 100, base.craftHover, worstStep * 100, topGlow,
-                             base.craftGlow, worstGlow, curve.c_str());
+                             topLift * 100, base.craftRise, base.effectReach(3), rise * 100,
+                             liftQuarter * 100, liftHalf * 100, stepEarly * 100, stepLate * 100,
+                             -worstDrop * 100, topGlow, base.craftGlow, worstGlow, curve.c_str());
+                        // All the way up (the reach at the defaults), never down, slow
+                        // at first (under 10% of the way at a quarter of the exit, under
+                        // 35% at half) and faster later (u squared: 1.8 times the first
+                        // half's top speed by 90%), no more than 0.5 cm a frame at 60 Hz
+                        // (2 cm a tick, 6 frames a tick, at the top speed).
                         failures += hidden > 0 || worstFollow > .005f ||
-                                    topLift > base.craftHover + 1.e-4f || worstStep > .002f ||
+                                    topLift < .97f * rise || topLift > rise + 1.e-4f ||
+                                    worstDrop < -1.e-5f || liftQuarter < 0 ||
+                                    liftQuarter > .1f * rise || liftHalf > .35f * rise ||
+                                    stepLate < 1.5f * stepEarly || worstStep > .005f ||
                                     worstGlow > .02f;
                         bench.renderer.pointer({});
+
+                        // The same exit at the Frame's display rates, the game running at
+                        // 60 Hz underneath and the exit moving on every 6 game frames, so
+                        // the height comes in 2 cm stairs near the top before the display
+                        // lags. The largest step in one frame, and the largest change from
+                        // one frame's step to the next: an unsmoothed stair would change
+                        // by 2 cm, and the warp-in's 40 ms lags would leave about 0.06 cm
+                        // at 120 Hz (the speed pulsing by a third every tick).
+                        for (const int hz : {90, 120}) {
+                            auto h = makeGame();
+                            h->start(1);
+                            for (int tick = 1; tick < exitAt - 10; ++tick)
+                                h->step(input(tick));
+                            Canvas hc;
+                            vr::DeckLayout hl{};
+                            int ticks = 0, seen = 0;
+                            float top = 0, last = -1, lastStep = 0, bigStep = 0, bigChange = 0,
+                                  drop = 0;
+                            bool was = false;
+                            std::string steps;
+                            for (int f = 0; f < 16 * hz; ++f) {
+                                const int due = int(int64_t(f) * 60 / hz) + 1;
+                                bool leaving = false;
+                                while (ticks < due) {
+                                    ++ticks;
+                                    h->step(input(exitAt - 10 + ticks - 1));
+                                    h->renderNative(false, false);
+                                    hc = h->worldCanvas();
+                                    hl = vr::worldLayout(h->player().worldWidth(),
+                                                         h->player().worldHeight(),
+                                                         h->canvas().height());
+                                }
+                                leaving = h->player().reverseTransition;
+                                bench.renderer.source(hc, false, 0, hl);
+                                bench.renderer.prepareFrame(f / double(hz));
+                                const auto &s = bench.renderer.stats();
+                                const bool craft = s.craftX >= 0 && leaving;
+                                if (craft) {
+                                    if (was && last >= 0) {
+                                        const float step = s.craftLift - last;
+                                        bigStep = std::max(bigStep, step);
+                                        drop = std::min(drop, step);
+                                        if (seen > 1)
+                                            bigChange = std::max(bigChange,
+                                                                 std::abs(step - lastStep));
+                                        lastStep = step;
+                                    }
+                                    ++seen;
+                                    top = std::max(top, s.craftLift);
+                                    if (seen % (hz / 2) == 1) {
+                                        char item[32];
+                                        std::snprintf(item, sizeof item, " %.2f", s.craftLift * 100);
+                                        steps += item;
+                                    }
+                                    last = s.craftLift;
+                                } else if (was)
+                                    break;
+                                was = craft;
+                            }
+                            both("[vr-bench] stage clear rise at %d Hz: %d frames, core up to "
+                                 "%.2f cm, largest step in one frame %.3f cm, largest change "
+                                 "between steps %.4f cm, largest drop %.4f cm; every 0.5 s, "
+                                 "cm:%s\n",
+                                 hz, seen, top * 100, bigStep * 100, bigChange * 100, -drop * 100,
+                                 steps.c_str());
+                            // At its top speed (2 cm a tick, 10 ticks a second) it moves
+                            // 0.17 cm a frame at 120 Hz and 0.22 at 90; the steps change
+                            // by under a fiftieth of a centimetre from frame to frame.
+                            failures += seen < 5 * hz || top < .97f * rise ||
+                                        top > rise + 1.e-4f || drop < -1.e-5f ||
+                                        bigStep > (hz == 120 ? .0025f : .0033f) ||
+                                        bigChange > (hz == 120 ? .0002f : .0003f);
+                        }
                     }
                 }
 

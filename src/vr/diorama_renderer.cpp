@@ -325,7 +325,10 @@ void DioramaPlacement::applyEnvironment() {
     // depth when deck_trail_depth isn't set: same amount, now into the tunnel.
     trailDepth = environment("GRPP_VR_DECK_TRAIL_FORWARD", trailDepth);
     trailDepth = environment("GRPP_VR_DECK_TRAIL_DEPTH", trailDepth);
-    craftHover = environment("GRPP_VR_DECK_CRAFT_HOVER", craftHover);
+    // deck_craft_hover (the old stage-clear hover, metres) reads as the rise
+    // when deck_craft_rise isn't set.
+    craftRise = environment("GRPP_VR_DECK_CRAFT_HOVER", craftRise);
+    craftRise = environment("GRPP_VR_DECK_CRAFT_RISE", craftRise);
     craftGlow = environment("GRPP_VR_DECK_CRAFT_GLOW", craftGlow);
     pointerInPlay = environment("GRPP_VR_POINTER_IN_PLAY", pointerInPlay);
     pointerPulse = environment("GRPP_VR_POINTER_PULSE", pointerPulse);
@@ -347,7 +350,7 @@ void DioramaPlacement::repair() {
     fix(nearFade, .3f, 1.5f, .4f);
     fix(hudLift, 0.f, .2f, .14f);
     fix(trailDepth, 0.f, 1.f, .25f);
-    fix(craftHover, 0.f, .3f, .08f);
+    fix(craftRise, 0.f, 1.f, .9f);
     fix(craftGlow, 0.f, 2.f, 1.f);
     fix(pointerInPlay, 0.f, 1.f, 1.f);
     pointerInPlay = pointerInPlay >= .5f ? 1.f : 0.f;
@@ -865,23 +868,27 @@ void DioramaRenderer::build(const Canvas &src) {
         if (d.vrCraft && d.sheet >= 0 && !craftFound) {
             craftFound = true;
             const float cx = deckX(d.x + d.width * .5f), cy = deckY(d.y + d.height * .5f);
-            // The core hovers off the deck through a stage clear's exit and comes
-            // down through a warp-in, both while you still steer it. The tether
+            // The core rises off the deck through a stage clear's exit (to
+            // deck_craft_rise, no nearer than the class's reach) and comes down
+            // through a warp-in, both while you still steer it. The tether
             // stays on the deck, under the craft where its glow is, so the
             // ship always reads as on the playfield.
             const bool up = lifted(where) && where != Bucket::Trail;
-            const float raw = up ? (d.vrHover ? placement_.craftHover : reachOf(where)) *
-                                       std::clamp(d.vrLift, 0.f, 1.f)
-                                 : 0.f;
-            // The game moves the exit and the warp-in on in ticks a few display
-            // frames apart, so the height comes in stairs. Two first-order lags
-            // (40 ms each) at display time round them off; a craft that's just
-            // shown up starts where the game puts it.
+            const float reach =
+                d.vrHover ? std::min(placement_.craftRise, reachOf(where)) : reachOf(where);
+            const float raw = up ? reach * std::clamp(d.vrLift, 0.f, 1.f) : 0.f;
+            // The game moves the exit and the warp-in on in ticks 100 ms apart
+            // (every 6 game frames), so the height comes in stairs. Two
+            // first-order lags at display time round them off: 40 ms each for
+            // the warp-in, 100 ms for the exit, whose stairs are 2 cm tall near
+            // the top (with 40 ms its speed would still pulse by a third every
+            // tick); a craft that's just shown up starts where the game puts it.
+            // The same display time again (a frame built twice) holds it.
             const double dt = frameStep_;
-            if (!craftSeen_ || dt <= 0 || dt > .25)
+            if (!craftSeen_ || dt < 0 || dt > .25)
                 craftHoverA_ = craftHoverB_ = raw;
             else {
-                const float k = 1.f - float(std::exp(-dt / .04));
+                const float k = 1.f - float(std::exp(-dt / (d.vrHover ? .1 : .04)));
                 craftHoverA_ += (raw - craftHoverA_) * k;
                 craftHoverB_ += (craftHoverA_ - craftHoverB_) * k;
             }

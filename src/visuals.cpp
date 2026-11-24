@@ -638,19 +638,21 @@ void SourceVisuals::entity(Entity &e) {
                     float(-player_.transitionTicks) / (collecting ? 20.f : 50.f), 1.f);
             }
             {
-                // The exit's core is still the craft in play (you steer it and
-                // collect power-ups), so it only hovers off the playfield, a share
-                // of deck_craft_hover: a smootherstep over the first 75 ticks,
-                // zero slope and zero acceleration at both ends, then held. The
-                // warp-in's core comes down from the class's reach over its last
-                // 30%. Collecting a power-up leaves it on the playfield. The
-                // pointer ends on the deck under the core and the core leaves a
-                // shadow there whenever it's up.
+                // The warp-in's core comes down from the class's reach over its
+                // last 30%, fast at first and slowing to land. The exit's core
+                // is its counterpart: a share of deck_craft_rise (the reach at
+                // the defaults) that lifts off slowly and speeds up as it pulls
+                // away, u squared over the first 90 ticks (zero slope at the
+                // start), then held while the display lags catch up. It's
+                // still the craft in play (you steer it and collect power-ups)
+                // the whole way. Collecting a power-up leaves the core on the
+                // playfield. The pointer ends on the deck under the core and
+                // the core lights a glow there whenever it's up.
                 const auto first = canvas_.draws().size();
                 sprite(111, pixel(e.x), pixel(e.y), packOriginalColor(color(10)));
                 if (leaving) {
-                    const float u = std::min(liftProgress_ / .75f, 1.f);
-                    canvas_.vrLiftSince(first, u * u * u * (u * (u * 6.f - 15.f) + 10.f));
+                    const float u = std::min(liftProgress_ / .9f, 1.f);
+                    canvas_.vrLiftSince(first, u * u);
                     canvas_.vrHoverSince(first);
                 } else {
                     const float t = liftProgress_ / .3f;
