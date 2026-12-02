@@ -19,3 +19,10 @@ Its source headers and LICENSES/Apache-2.0.txt retain the applicable terms.
 
 Original game data, artwork, audio, text and icon artwork retain their respective
 rights. See LICENSE.txt; their inclusion does not relicense them under 0BSD.
+
+sfvr 0.1.0 (third_party/sfvr): MIT, copyright Madison (astromaddie), vendored for the Steam Frame
+VR build; its license is third_party/sfvr/LICENSE.
+
+Khronos OpenXR SDK 1.1.63: Apache-2.0 OR MIT. The Steam Frame build fetches it (pinned by
+SHA-256) and links its loader statically; it is not stored in this repository. Apache-2.0
+text: LICENSES/Apache-2.0.txt.

@@ -66,7 +66,7 @@ the distance in stereo. Its pitch is a setting: 0° is upright, and tilting it b
 lays the whole diorama down like a table, for trying a tilted deck later. The ship
 follows where the controller points on the playfield, like touch Control 1.
 
-After the first wear (same day) the deck shows the whole world at once instead of the
+Since the same day the deck shows the whole world at once instead of the
 panning phone-shaped window, 1.2 m wide at 1.5 m, and the tunnel keeps coming past the
 playfield toward you while explosions and the like rise off it in three layers. Menus get a
 pointer beam. Details and the reasons for the numbers are in `VR_ARCHITECTURE.md`.
@@ -223,7 +223,7 @@ each action's bound sources are logged.
 
 ### Frame evidence (2026-11-23, SteamVR OpenXR 2.19.4, Mesa 27.0.0-devel)
 
-Steam launches of the probe build, headset on the couch:
+Steam launches of the probe build:
 
 - Binding: `GL 4.3 (Core Profile) ... zink Vulkan 1.4 (Turnip Adreno 750)`, Xlib/GLX
   with FBConfig 153 from the drawable (the context query agreed this time), and
@@ -251,7 +251,7 @@ Diorama runs (same day, merged build, `--play`, forced render, dumps at frame
 in the first window and about 7 ms per eye later, when standby's 8 fps lets the
 GPU drop to 231 MHz. Details in `VR_ARCHITECTURE.md`.
 
-Not shown yet, because they need the headset on a head (`FOCUSED`): the loop
+Not covered, because they need the session `FOCUSED`: the loop
 holding 120 Hz in `[vr-perf]` (standby throttles `xrWaitFrame` to 10 to 36 fps,
 so those numbers say nothing about cost; GPU time was about 1 ms a frame for the
 probe), the active interaction profile and the bound sources for each action
@@ -259,7 +259,7 @@ probe), the active interaction profile and the bound sources for each action
 
 ## Open
 
-- A worn run of the diorama build: `[vr-perf]` at 120 Hz with missed near 0 and
+- A focused run of the diorama build: `[vr-perf]` at 120 Hz with missed near 0 and
   `gpu_eye` at the top GPU clock, the
   `active profile` and `bound` lines, and each control in the table above doing
   its job in the menus and in play.

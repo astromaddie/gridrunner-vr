@@ -364,15 +364,15 @@ carry the disparity.
 
 ## Evidence
 
-| Feature | Build | Unattended evidence | Wearer |
-| --- | --- | --- | --- |
-| Stereo diorama, pitch 0/45/60, yaw +-30, 20 cm head shift | 2026-11-23 `vr-renderer` | `grpp_vr_bench` dumps at 2160x2160 per eye, 64 mm IPD | Not yet |
-| Grid planes travel in depth | 2026-11-23 | Side and top views 30 ticks apart; plane distances printed per frame | Not yet |
-| Disparity | 2026-11-23 | Rendered dot on the deck: 46.08 px measured, 46.08 expected; far grid depth (6.45 m): 10.71 px, 10.72 expected | |
-| `playfieldPoint` | 2026-11-23 | Rays through nine deck points at pitch 0/30/45/60: worst error 0.00004 logical px | |
-| Per-eye GPU time | 2026-11-23 | Timer queries, llvmpipe: about 51 ms per eye at 2160x2160 with 12,348 beams (relative only) | |
-| Diorama on the Frame, in play | 2026-11-23 `vr-host` | Steam launch, forced render off-head, `--play`, both eyes dumped at 2160x2160 at pitch 0 and 45: grid, ship, shots, glyph trails and HUD on the deck in both eyes, `glGetError` 0 | Not yet |
-| Per-eye GPU time, Adreno 750 | 2026-11-23 `vr-host` | Timestamp queries read four frames late, in play: 2.7 to 2.9 ms per eye in the first 10 s window (36 fps, clock not sampled); 6.9 to 7.5 ms per eye in later windows with the GPU at its lowest clock, 231 MHz, because standby holds the loop at 8 fps. Scaled to 903 MHz that's about 1.8 ms, but a top-clock number needs a worn run | Not yet |
+| Feature | Build | Unattended evidence |
+| --- | --- | --- |
+| Stereo diorama, pitch 0/45/60, yaw +-30, 20 cm head shift | 2026-11-23 `vr-renderer` | `grpp_vr_bench` dumps at 2160x2160 per eye, 64 mm IPD |
+| Grid planes travel in depth | 2026-11-23 | Side and top views 30 ticks apart; plane distances printed per frame |
+| Disparity | 2026-11-23 | Rendered dot on the deck: 46.08 px measured, 46.08 expected; far grid depth (6.45 m): 10.71 px, 10.72 expected |
+| `playfieldPoint` | 2026-11-23 | Rays through nine deck points at pitch 0/30/45/60: worst error 0.00004 logical px |
+| Per-eye GPU time | 2026-11-23 | Timer queries, llvmpipe: about 51 ms per eye at 2160x2160 with 12,348 beams (relative only) |
+| Diorama on the Frame, in play | 2026-11-23 `vr-host` | Steam launch, forced render off-head, `--play`, both eyes dumped at 2160x2160 at pitch 0 and 45: grid, ship, shots, glyph trails and HUD on the deck in both eyes, `glGetError` 0 |
+| Per-eye GPU time, Adreno 750 | 2026-11-23 `vr-host` | Timestamp queries read four frames late, in play: 2.7 to 2.9 ms per eye in the first 10 s window (36 fps, clock not sampled); 6.9 to 7.5 ms per eye in later windows with the GPU at its lowest clock, 231 MHz, because standby holds the loop at 8 fps. Scaled to 903 MHz that's about 1.8 ms, but a top-clock number needs a focused run |
 
 | Whole world on the deck | 2026-11-23 `vr-depth-world` | `world-*` dumps at a busy stage 8 moment, pitch 0 and 45, yaw +30, 20 cm head shift | Not yet |
 | World view never touches the game | 2026-11-23 | `vr_world_isolation`: 4000 ticks per edition, world view drawn every tick, state hashes identical to a plain run | |
@@ -402,12 +402,12 @@ checks fail.
 
 ## Open
 
-- GPU cost of the whole-world grid: a worn run needs to confirm `gpu_eye` at 120 Hz with
-  the tight footprints (see Grid cost below). Standby runs scale the old worn 3.2/3.4 ms
+- GPU cost of the whole-world grid: a focused run needs to confirm `gpu_eye` at 120 Hz with
+  the tight footprints (see Grid cost below). Standby runs scale the old focused 3.2/3.4 ms
   per eye to roughly 2.3 to 2.8. More of the tunnel in front added 4 to 9% per eye on
   llvmpipe at the busy moment, which would put that at about 2.4 to 3.0, near the 2.8 ms an
   eye that both eyes at 120 Hz allow. The Frame run that round faced away from the deck, so
-  a worn `gpu_eye` is what settles it. If it's over, crossing at ratio 2
+  a focused `gpu_eye` is what settles it. If it's over, crossing at ratio 2
   (`BackgroundCrossRatio`) keeps about half the extra planes.
 - `SourceVisuals::glyphTrail` reads one byte past a glyph row in some effects (AddressSanitizer,
   `visuals.cpp` row loop, `text[column]` with `column >= text.size()`). It's in the source
