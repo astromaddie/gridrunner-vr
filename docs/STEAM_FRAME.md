@@ -139,6 +139,19 @@ The launcher keeps everything that has to survive under `$XDG_DATA_HOME`
 render also keeps the game running off-head, and `GRPP_VR_ARGS` in that file
 (say `--play`) goes on the command line, so a dump can come from play.
 
+### Release package
+
+`python3 tools/steam_frame/package_release.py VERSION WORK_DIR OUT_DIR` turns a finished
+build into `GridrunnerVR-vVERSION-SteamFrame-install.zip` and `SHA256SUMS`. The ZIP holds
+the package, `install-gridrunner-vr.sh`, `steam/steam_shortcut.py` (FrameZDoom's) and the
+library art in `tools/steam_frame/art` (made by `make_library_art.py` from `resources/`).
+The installer copies the package to `~/Games/GridrunnerVR`, checks it against
+`BUILD-METADATA.json`, and adds an ordinary (non-devkit) shortcut called Gridrunner VR
+with compat tool `SteamLinuxRuntime_4-arm64`, the art, and SteamVR's per-app rate at
+120 Hz for the shortcut's own app id. Steam is stopped and started once for the shortcut.
+It doesn't touch the devkit title `frame.sh` registers. `--name` installs a second copy
+under another name, which is how a release gets tested next to an existing install.
+
 ## VR host
 
 `src/xr/` behind `GRPP_VR`:

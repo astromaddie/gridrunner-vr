@@ -32,6 +32,10 @@ Index and Touch controllers have fallback bindings for the same actions.
 
 A Steam Frame, and the Steam Frame build of this repo. The game's assets ship in the repo, the same as in the Enhanced Edition. Gridrunner++ is Llamasoft's game, so see the license section below before you reuse any of them.
 
+## Installing a release
+
+Grab `GridrunnerVR-v<version>-SteamFrame-install.zip` from the [releases](https://github.com/astromaddie/gridrunner-vr/releases), unzip it and run `./install-gridrunner-vr.sh` on the Frame (Desktop Mode terminal or SSH), or `./install-gridrunner-vr.sh --frame steamos@frame.local` from a computer that can SSH to it. It puts the game in `~/Games/GridrunnerVR`, adds Gridrunner VR to your Steam library with art and sets SteamVR's rate for it to 120 Hz. Steam restarts once while it does that. Running it again upgrades in place and keeps your saves. `--uninstall` takes it back out.
+
 ## Building and installing
 
 The Frame build is a Linux ARM64 cross build against the Steam Runtime sniper sysroot. On Windows you do it in WSL2 with Ubuntu 24.04:
