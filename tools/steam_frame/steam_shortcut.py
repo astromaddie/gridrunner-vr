@@ -118,6 +118,23 @@ def shortcut_appid(exe_quoted, name):
 
 # ---- text VDF (config.vdf: the compatibility tool) -----------------------------
 
+def without_compat(text, appid):
+    """config.vdf with this app id's entry taken out of CompatToolMapping only.
+    (The same id also turns up in other sections, such as the apps' SizeOnDisk
+    list, so a search of the whole file can take out the wrong block.)"""
+    m = re.search(r'\n\t*"CompatToolMapping"\n\t*\{\n', text)
+    if not m:
+        return text
+    depth, i = 1, m.end()
+    while depth and i < len(text):
+        depth += {"{": 1, "}": -1}.get(text[i], 0)
+        i += 1
+    # (from the "{\n" that opens the block, so the first entry has its newline too)
+    start = m.end() - 1
+    inner = re.sub(r'\n\t*"%d"\n\t*\{\n(?:\t*"[^"]*"\t+"[^"]*"\n)*\t*\}' % appid, "", text[start:i], count=1)
+    return text[:start] + inner + text[i:]
+
+
 def set_compat(appid, tool):
     path = os.path.join(STEAM, "config/config.vdf")
     text = open(path).read()
@@ -127,7 +144,7 @@ def set_compat(appid, tool):
         raise SystemExit("config.vdf has no CompatToolMapping")
     tabs = m.group(2) + "\t"
     # (replace a mapping already there for this id)
-    text = re.sub(r'\n\t*"%d"\n\t*\{\n(?:\t*"[^"]*"\t+"[^"]*"\n)*\t*\}' % appid, "", text, count=1)
+    text = without_compat(text, appid)
     m = re.search(r'(\n(\t*)"CompatToolMapping"\n\t*\{\n)', text)
     block = ('%s"%d"\n%s{\n%s\t"name"\t\t"%s"\n%s\t"config"\t\t""\n%s\t"priority"\t\t"250"\n%s}\n'
              % (tabs, appid, tabs, tabs, tool, tabs, tabs, tabs))
@@ -139,7 +156,7 @@ def set_compat(appid, tool):
 def remove_compat(appid):
     path = os.path.join(STEAM, "config/config.vdf")
     text = open(path).read()
-    new = re.sub(r'\n\t*"%d"\n\t*\{\n(?:\t*"[^"]*"\t+"[^"]*"\n)*\t*\}' % appid, "", text, count=1)
+    new = without_compat(text, appid)
     if new != text:
         shutil.copyfile(path, path + ".stargate-backup")
         open(path + ".tmp", "w").write(new)
