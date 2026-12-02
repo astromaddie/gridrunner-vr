@@ -166,7 +166,7 @@ render also keeps the game running off-head, and `GRPP_VR_ARGS` in that file
   at display; head tracking isn't. `GRPP_VR_PREPARE_AHEAD=0` builds each frame's
   content in its own frame, as before. Releasing an image before its work is
   done isn't an option here: SteamVR's GL path through Zink doesn't wait for it
-  (the half-drawn eye in the playbook), so the one wait stays in the frame.
+  (it shows as a half-drawn eye), so the one wait stays in the frame.
 - Focus: the simulation runs only while the session is `FOCUSED`. Standby
   (`SYNCHRONIZED`, `shouldRender` false) and focus loss freeze it, drop held
   input and stop sound, and the loop keeps polling and ending frames.
