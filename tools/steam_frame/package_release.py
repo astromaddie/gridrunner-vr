@@ -72,8 +72,9 @@ def main() -> int:
                 full = os.path.join(directory, n)
                 rel = os.path.relpath(full, package).replace(os.sep, "/")
                 add(z, full, top + "/GridrunnerVR/" + rel, os.access(full, os.X_OK) and not rel.startswith("assets/"))
-        z.writestr(zipfile.ZipInfo(top + "/README.txt", (2026, 1, 1, 0, 0, 0)),
-                   README.format(version=version, revision=meta["source_revision"]))
+        readme = zipfile.ZipInfo(top + "/README.txt", (2026, 1, 1, 0, 0, 0))
+        readme.external_attr = (0o644 | 0o100000) << 16
+        z.writestr(readme, README.format(version=version, revision=meta["source_revision"]))
     digest = hashlib.sha256(open(path, "rb").read()).hexdigest()
     with open(os.path.join(out, "SHA256SUMS"), "w") as f:
         f.write("%s  %s\n" % (digest, name))
