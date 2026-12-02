@@ -6,7 +6,7 @@ It's built on [Gridrunner++ Enhanced Edition](https://github.com/Frogacuda/Gridr
 
 ## Install
 
-Download `GridrunnerVR-v0.1.0-SteamFrame-install.zip` from the [latest release](https://github.com/astromaddie/gridrunner-vr/releases/latest). It's the full game with its assets, so all you need is a Steam Frame. Unzip it and run this on the Frame (Desktop Mode terminal or SSH):
+Download `GridrunnerVR-v0.1.0-SteamFrame-install.zip` from the [latest release](https://github.com/astromaddie/gridrunner-vr/releases). It's the full game with its assets, so all you need is a Steam Frame. Unzip it and run this on the Frame (Desktop Mode terminal or SSH):
 
 ```sh
 ./install-gridrunner-vr.sh
